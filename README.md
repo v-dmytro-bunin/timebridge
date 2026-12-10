@@ -1,9 +1,23 @@
+<p align="center"><img src="docs/screenshots/icon.png" width="128" alt="Timebridge icon"></p>
+
 # Timebridge
 
 A native app built with [Rune](https://github.com/anomalyco/rune) that copies your Odoo hours into
 MediaOcean (Aura Time). You pick how many of each day's hours were "other" time (meetings and
 similar); those go to MediaOcean work code `HJ` (APP DEV-OTHER), and the rest go to `HE`
 (APP DEV-CODING).
+
+![A month of weeks: Odoo hours, meetings, Other and Coding per day, and what MediaOcean has now](docs/screenshots/weeks.png)
+
+## Screenshots
+
+| Sign in to both systems | Meetings from your Outlook calendar |
+| --- | --- |
+| ![Two-step sign-in screen](docs/screenshots/sign-in.png) | ![Meetings settings and the Meetings row in each week](docs/screenshots/meetings.png) |
+| **Publish the calendar in one click** | **Drag-to-install disk image** |
+| ![Calendar setup with the Open Outlook button](docs/screenshots/calendar-setup.png) | ![Installer window with the app and the Applications folder](docs/screenshots/installer.png) |
+
+Screenshots use the built-in sample data (`--scene demo`, `calendar`, `calendar-setup`).
 
 ## Run
 
@@ -16,15 +30,34 @@ cargo run --release          # builds both binaries; keep them in the same folde
    work. The window closes by itself once you're in. Session cookies are saved in the OS keychain,
    so later launches start signed in.
 2. **Pick a month.** Each MediaOcean period shows four rows:
-   - **Odoo:** hours per day from your Odoo timesheet lines.
+   - **Odoo:** hours per day from your Odoo timesheet lines. Editable: changing a day updates
+     (or creates, or at 0 deletes) its Odoo entry. Invoiced or validated days are locked.
+   - **Meetings:** with a calendar connected, each day's meeting time (see below).
    - **Other (HJ):** an editable field for each day. It starts with your earlier choice, or with
-     what MediaOcean already has, or with the *Default other / day* value. The default only
-     applies to days with at least 4 hours.
+     what MediaOcean already has, or with the day's meetings, or with the *Default other* value
+     when no calendar is connected (only on days with at least 4 hours).
    - **Coding (HE):** Odoo hours minus Other.
    - **In MediaOcean:** what MediaOcean has now. Days that differ show in amber.
 3. **Push.** *Save* stores the week without submitting it. *Submit* asks for a second click, then
    sends the week for approval. *Save N weeks* saves every week that has changes. Submitted and
    approved weeks are locked and never touched.
+
+## Meetings from Outlook
+
+*Meetings → Set up → Open Outlook* opens Outlook's sharing settings with step-by-step help. Publish
+your calendar ("Can view titles and locations"); the window picks up the `.ics` link, closes, and
+Timebridge keeps the link in the keychain. Each day's busy and tentative meetings (overlaps counted
+once, all-day and free events skipped, optional ignore words) fill that day's Other hours.
+*Fill from calendar* re-applies them to every editable week.
+
+## Install
+
+```sh
+./scripts/bundle-macos.sh   # dist/Timebridge.app
+./scripts/make-dmg.sh       # dist/Timebridge.dmg with the drag-to-install window
+```
+
+The app is ad-hoc signed: on another Mac, right-click it and choose *Open* the first time.
 
 ## How it works
 
@@ -35,7 +68,9 @@ cargo run --release          # builds both binaries; keep them in the same folde
 | Odoo JSON-RPC and MediaOcean `/rodick-services/timesheet/{initial,display,upload}` | `src/api.rs` |
 | Hours split and upload payload (unit-tested) | `src/model.rs`, `src/model_tests.rs` |
 | Settings file and keychain | `src/store.rs` |
-| Sign-in window (wry + tao, runs as a separate process) | `src/bin/login.rs` |
+| Sign-in and Outlook windows (wry + tao, runs as a separate process) | `src/bin/login.rs` |
+| Calendar feed: recurrence, overrides, meeting hours per day | `src/calendar.rs`, `src/calendar_tests.rs` |
+| App icon and installer background | `assets/icon.svg`, `scripts/dmg-background.py` |
 
 - Settings are saved in `~/Library/Application Support/timebridge/settings.json` on macOS (the
   matching config folder on other systems). They hold your per-day "other" values, the default,
@@ -48,4 +83,5 @@ cargo run --release          # builds both binaries; keep them in the same folde
 ```sh
 cargo test --bin timebridge                                      # payload and split logic
 cargo run -- --snap shot.png --scene demo --settle --scale 2     # headless render with sample data
+                                                                 # scenes: demo, calendar, calendar-setup
 ```
