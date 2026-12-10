@@ -52,11 +52,19 @@ once, all-day and free events skipped, optional ignore words) fill that day's Ot
 
 ## Install
 
-Download the latest `Timebridge-<version>.dmg` from
+With the GitHub CLI signed in (`gh auth login`), run:
+
+```sh
+scripts/install.sh          # latest release, or: scripts/install.sh v0.1.1
+```
+
+It downloads the DMG, checks its SHA-256, copies Timebridge to Applications and opens it. Files
+downloaded from the command line don't get macOS's quarantine flag, so there's no Gatekeeper prompt.
+
+Or download `Timebridge-<version>.dmg` from
 [Releases](https://github.com/v-dmytro-bunin/timebridge/releases), open it and drag Timebridge onto
-Applications. The app is ad-hoc signed, not notarized: the first time, allow it under
-*System Settings → Privacy & Security → Open Anyway*, or run
-`xattr -dr com.apple.quarantine /Applications/Timebridge.app`.
+Applications. The app is ad-hoc signed, not notarized, so the first time right-click it and choose
+*Open* (or *System Settings → Privacy & Security → Open Anyway*).
 
 ### Release
 

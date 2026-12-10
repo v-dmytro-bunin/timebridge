@@ -50,7 +50,7 @@ jobs:
           ./scripts/bundle-macos.sh
           ./scripts/make-dmg.sh
           mv dist/Timebridge.dmg "dist/Timebridge-$VERSION.dmg"
-          shasum -a 256 "dist/Timebridge-$VERSION.dmg" | tee "dist/Timebridge-$VERSION.dmg.sha256"
+          (cd dist && shasum -a 256 "Timebridge-$VERSION.dmg" | tee "Timebridge-$VERSION.dmg.sha256")
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
