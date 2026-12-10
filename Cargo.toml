@@ -1,6 +1,6 @@
 [package]
 name = "timebridge"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Copy Odoo timesheet hours into MediaOcean Aura Time, with a per-day split for 'other' time"
 default-run = "timebridge"
