@@ -1,0 +1,40 @@
+[package]
+name = "timebridge"
+version = "0.1.0"
+edition = "2024"
+description = "Copy Odoo timesheet hours into MediaOcean Aura Time, with a per-day split for 'other' time"
+default-run = "timebridge"
+
+[[bin]]
+name = "timebridge"
+path = "src/main.rs"
+
+# Sign-in helper: a small webview window (separate process, its own event loop) that lets you log
+# into Odoo / MediaOcean with SSO and hands the session cookies back to the app on stdout.
+[[bin]]
+name = "timebridge-login"
+path = "src/bin/login.rs"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "9d6ba8b7242468119ad2b1d83ae6bc1c859d1e31" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "9d6ba8b7242468119ad2b1d83ae6bc1c859d1e31" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "6"
+wry = "0.58"
+tao = "0.38"
+cookie = "0.18"
+rrule = "0.14.0"
+chrono-tz = "0.10.4"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "9d6ba8b7242468119ad2b1d83ae6bc1c859d1e31" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "9d6ba8b7242468119ad2b1d83ae6bc1c859d1e31" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "9d6ba8b7242468119ad2b1d83ae6bc1c859d1e31" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "9d6ba8b7242468119ad2b1d83ae6bc1c859d1e31" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "9d6ba8b7242468119ad2b1d83ae6bc1c859d1e31" }
+
+[profile.dev.package."*"]
+opt-level = 2
