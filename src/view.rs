@@ -349,9 +349,9 @@ fn toolbar(s: &State, k: &Kit) -> El {
         .radius(k.radius.md)
         .fill(k.c.bg_base)
         .border(1.0, k.c.border_muted)
-        .child(nav_button("‹", "Previous month", -1, enabled, k))
+        .child(nav_button("‹", "Previous month", -1, s.connected(), k))
         .child(row().w(132.0).justify_center().child(text(month).font(k.ty.ui_medium).color(k.c.text_base)))
-        .child(nav_button("›", "Next month", 1, enabled, k));
+        .child(nav_button("›", "Next month", 1, s.connected(), k));
     let stat = |label: &str, value: String| {
         col()
             .gap(0.0)
@@ -366,8 +366,8 @@ fn toolbar(s: &State, k: &Kit) -> El {
         .gap(18.0)
         .center_y()
         .child(nav)
-        .child(stat("Odoo", format!("{}h", fmt_h(crate::model::to_centi(odoo_total)))))
-        .child(stat(&s.settings.line.other_label, format!("{}h", fmt_h(other_total))))
+        .child(stat("Odoo", hours_label(crate::model::to_centi(odoo_total))))
+        .child(stat(&s.settings.line.other_label, hours_label(other_total)))
         .child(el().grow(1.0))
         .child(
             row()
@@ -439,7 +439,7 @@ fn content(s: &State, k: &Kit) -> El {
         return onboarding(s, k);
     }
     match &s.load {
-        Load::Idle | Load::Loading if s.periods.is_empty() => page.child(message("Loading timesheets…", "Fetching your Odoo hours and MediaOcean weeks.", k)),
+        Load::Idle | Load::Loading if s.periods.is_empty() => loading_weeks(s, page, k),
         Load::Failed(m) => page.child(message("Couldn't load timesheets", m, k)),
         _ => s.periods.iter().fold(page, |page, p| page.child(period_card(s, p, k))),
     }
@@ -542,6 +542,49 @@ fn step(n: u32, site: Site, conn: &Conn, blurb: &str, k: &Kit) -> El {
         )
         .child(action);
     k.elevate(card, &k.elevation.raised)
+}
+
+/// The month's weeks as empty cards while they load, so the layout doesn't jump when they land.
+fn loading_weeks(s: &State, page: El, k: &Kit) -> El {
+    let first = s.month;
+    let last = crate::app::last_of_month(first);
+    // Week cards as MediaOcean cuts them: Monday to Sunday, split at the month's ends.
+    let mut weeks: Vec<usize> = Vec::new();
+    let mut d = first;
+    while d <= last {
+        let left = 7 - d.weekday().num_days_from_monday() as usize;
+        let n = left.min((last - d).num_days() as usize + 1);
+        weeks.push(n);
+        d = d + chrono::Days::new(n as u64);
+    }
+    let bar = |w: f32, h: f32| el().w(w).h(h).radius(h / 2.0).fill(k.c.bg_deep);
+    let cells = |n: usize, h: f32| {
+        row()
+            .w_full()
+            .h(34.0)
+            .center_y()
+            .child(el().w(LABEL_W).child(bar(72.0, 10.0)))
+            .children((0..n).map(|_| row().w(DAY_W).justify_center().child(bar(DAY_W - 22.0, h))))
+            .child(el().grow(1.0))
+            .child(row().w(TOTAL_W).justify_end().child(bar(24.0, 10.0)))
+    };
+    let mut page = page.child(
+        text(format!("Loading {}…", s.month.format("%B %Y"))).font(k.ty.small).color(k.c.text_faint),
+    );
+    for n in weeks {
+        page = page.child(
+            col()
+                .w_full()
+                .padding(16.0)
+                .gap(10.0)
+                .radius(k.radius.lg)
+                .fill(k.c.bg_base)
+                .border(1.0, k.c.border_muted)
+                .child(row().gap(10.0).center_y().child(bar(120.0, 14.0)).child(bar(60.0, 10.0)))
+                .child(col().gap(2.0).child(cells(n, 10.0)).child(cells(n, 18.0)).child(cells(n, 10.0)).child(cells(n, 10.0))),
+        );
+    }
+    page
 }
 
 fn message(title: &str, body: &str, k: &Kit) -> El {
@@ -790,3 +833,6 @@ fn centered(child: El) -> El { row().w(DAY_W).justify_center().child(child) }
 
 /// Tabular figures so columns of hours line up.
 fn tnum(t: TextStyle) -> TextStyle { TextStyle { features: "'tnum' 1", ..t } }
+
+/// "12.5h", or "–" for none.
+fn hours_label(centi: i64) -> String { if centi == 0 { "–".into() } else { format!("{}h", fmt_h(centi)) } }

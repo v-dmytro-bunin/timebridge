@@ -223,18 +223,32 @@ impl MediaOcean<'_> {
         Period::from_display(d).map_err(ApiError::Other)
     }
 
-    /// Every period overlapping `from..=to`, in order.
+    /// Every period overlapping `from..=to`, in order. Periods are weeks split at month ends, so
+    /// their starts aren't known up front: ask for one day per 7 in parallel, then for the first
+    /// day of any gap left, until every day in the range is covered.
     pub fn periods(&self, person: &str, from: NaiveDate, to: NaiveDate) -> Result<Vec<Period>> {
-        let mut out = Vec::new();
-        let mut day = from;
-        while day <= to {
-            let p = self.period(person, day)?;
-            let Some(last) = p.dates.last().copied() else { break };
-            day = last.succ_opt().unwrap_or(last);
-            out.push(p);
-            if out.len() > 12 { break; }
+        let mut found: BTreeMap<NaiveDate, Period> = BTreeMap::new();
+        let mut probes: Vec<NaiveDate> = from.iter_days().step_by(7).take_while(|d| *d <= to).collect();
+        for _ in 0..4 {
+            if probes.is_empty() { break; }
+            let results: Vec<Result<Period>> = std::thread::scope(|scope| {
+                let jobs: Vec<_> = probes.iter().map(|d| scope.spawn(move || self.period(person, *d))).collect();
+                jobs.into_iter()
+                    .map(|j| j.join().unwrap_or_else(|_| Err(ApiError::Other("MediaOcean: a request failed".into()))))
+                    .collect()
+            });
+            for p in results {
+                let p = p?;
+                if let Some(first) = p.dates.first().copied() { found.entry(first).or_insert(p); }
+            }
+            let covered: std::collections::BTreeSet<NaiveDate> = found.values().flat_map(|p| p.dates.iter().copied()).collect();
+            probes = from
+                .iter_days()
+                .take_while(|d| *d <= to)
+                .filter(|d| !covered.contains(d) && (*d == from || d.pred_opt().is_some_and(|y| covered.contains(&y))))
+                .collect();
         }
-        Ok(out)
+        Ok(found.into_values().collect())
     }
 
     pub fn upload(&self, body: &Value) -> Result<Value> { post_json(&self.url("timesheet/upload"), self.cookie, body) }

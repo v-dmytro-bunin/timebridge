@@ -81,6 +81,8 @@ pub struct State {
     calendar_url: Option<String>,
     /// The last downloaded feed, so changing the rules doesn't download it again.
     calendar_ics: Option<Arc<String>>,
+    /// When the calendar was last downloaded; month switches reuse it for a while.
+    calendar_fetched: Option<std::time::Instant>,
     /// Meeting hours per day from the calendar.
     pub meetings: BTreeMap<NaiveDate, f64>,
     pub calendar_open: bool,
@@ -88,6 +90,20 @@ pub struct State {
     pub calendar_finding: bool,
     pub calendar_link: TextEdit,
     pub calendar_ignore: TextEdit,
+}
+
+/// One month as loaded: its periods, the Odoo lines for their days, and the newest Odoo line.
+struct MonthData {
+    periods: Vec<Period>,
+    lines: BTreeMap<NaiveDate, Vec<OdooLine>>,
+    template: Option<OdooLine>,
+}
+
+/// How long a downloaded calendar is reused before month switches fetch it again.
+const CALENDAR_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn add_months(d: NaiveDate, months: i32) -> Option<NaiveDate> {
+    if months >= 0 { d.checked_add_months(Months::new(months as u32)) } else { d.checked_sub_months(Months::new(months.unsigned_abs())) }
 }
 
 pub fn first_of_month(d: NaiveDate) -> NaiveDate { d.with_day(1).unwrap_or(d) }
@@ -125,6 +141,7 @@ impl State {
             calendar: Cal::Off,
             calendar_url: None,
             calendar_ics: None,
+            calendar_fetched: None,
             meetings: BTreeMap::new(),
             calendar_open: false,
             calendar_finding: false,
@@ -222,19 +239,29 @@ impl State {
 
     // ---------------- loading ----------------
 
+    /// Switches month: the old weeks go at once and the loading screen shows until the new ones land.
     pub fn shift_month(&mut self, months: i32) {
-        let m = if months >= 0 {
-            self.month.checked_add_months(Months::new(months as u32))
-        } else {
-            self.month.checked_sub_months(Months::new(months.unsigned_abs()))
-        };
-        if let Some(m) = m {
-            self.month = m;
-            self.reload();
-        }
+        let Some(m) = add_months(self.month, months) else { return };
+        self.month = m;
+        self.periods.clear();
+        self.odoo_lines.clear();
+        self.odoo_hours.clear();
+        self.notes.clear();
+        self.load = Load::Loading;
+        self.fetch_month(m);
     }
 
-    pub fn reload(&mut self) {
+    pub fn reload(&mut self) { self.fetch_month(self.month); }
+
+    fn apply_month(&mut self, data: MonthData) {
+        self.loaded(data.periods, data.lines, data.template);
+        // Meetings need the loaded weeks' span; then untouched days follow them.
+        self.recompute_meetings();
+        self.refill_from_rules();
+    }
+
+    /// Loads `month` from MediaOcean and Odoo (and the calendar when it's stale) in parallel.
+    fn fetch_month(&mut self, month: NaiveDate) {
         let (Some(odoo_cookie), Some(mo_cookie), Some(uid), Some(person)) =
             (self.odoo_cookie.clone(), self.mo_cookie.clone(), self.odoo_uid, self.settings.person_code.clone())
         else {
@@ -244,35 +271,44 @@ impl State {
         let generation = self.load_gen;
         self.load = Load::Loading;
         self.confirm_submit = None;
-        let (from, to) = (self.month, last_of_month(self.month));
+        let (from, to) = (month, last_of_month(month));
         let (odoo_url, mo_url) = (self.settings.odoo_url.clone(), self.settings.mediaocean_url.clone());
         let handle = self.handle.clone();
-        let calendar_url = self.calendar_url.clone();
-        if calendar_url.is_some() { self.calendar = Cal::Loading; }
+        let stale = self.calendar_fetched.is_none_or(|t| t.elapsed() > CALENDAR_TTL);
+        let calendar_url = self.calendar_url.clone().filter(|_| stale);
+        if calendar_url.is_some() && self.calendar_ics.is_none() { self.calendar = Cal::Loading; }
         std::thread::spawn(move || {
-            let ics = calendar_url.map(|u| calendar::fetch(&u).map(Arc::new));
-            let mo = MediaOcean { base: &mo_url, cookie: &mo_cookie };
-            let periods = mo.periods(&person, from, to).map_err(|e| (Site::MediaOcean, e));
-            // Periods can start before the 1st or end after the last day: ask Odoo for their whole span.
-            let span = periods.as_ref().ok().and_then(|p| Some((p.first()?.dates.first().copied()?, p.last()?.dates.last().copied()?)));
-            let (odoo_from, odoo_to) = span.unwrap_or((from, to));
-            let client = Odoo { base: &odoo_url, cookie: &odoo_cookie };
-            let odoo = client
-                .lines(uid, odoo_from, odoo_to)
-                .and_then(|lines| Ok((lines, client.latest_line(uid)?)))
-                .map_err(|e| (Site::Odoo, e));
-            let result = periods.and_then(|p| odoo.map(|o| (p, o)));
+            let (periods, odoo, ics) = std::thread::scope(|scope| {
+                let ics = scope.spawn(|| calendar_url.map(|u| calendar::fetch(&u).map(Arc::new)));
+                let odoo = scope.spawn(|| {
+                    // A week can reach a few days past the month: ask Odoo for a little either side.
+                    let client = Odoo { base: &odoo_url, cookie: &odoo_cookie };
+                    let span = (from - chrono::Days::new(7), to + chrono::Days::new(7));
+                    let latest = scope.spawn(|| Odoo { base: &odoo_url, cookie: &odoo_cookie }.latest_line(uid));
+                    let lines = client.lines(uid, span.0, span.1)?;
+                    let latest = latest.join().unwrap_or_else(|_| Err(ApiError::Other("Odoo: a request failed".into())))?;
+                    Ok((lines, latest))
+                });
+                let periods = MediaOcean { base: &mo_url, cookie: &mo_cookie }.periods(&person, from, to);
+                let join_err = |site: &str| ApiError::Other(format!("{site}: a request failed"));
+                (
+                    periods,
+                    odoo.join().unwrap_or_else(|_| Err(join_err("Odoo"))),
+                    ics.join().unwrap_or(None),
+                )
+            });
+            let result = periods
+                .map_err(|e| (Site::MediaOcean, e))
+                .and_then(|p| odoo.map(|(lines, template)| MonthData { periods: p, lines, template }).map_err(|e| (Site::Odoo, e)));
             handle.update(move |s, tx| {
-                if s.load_gen != generation { return; }
+                if ics.is_some() {
+                    s.calendar_fetched = Some(std::time::Instant::now());
+                    s.calendar_loaded(ics);
+                }
+                if s.load_gen != generation || s.month != month { return; }
                 tx.instant();
                 match result {
-                    Ok((periods, (lines, template))) => {
-                        s.calendar_loaded(ics);
-                        s.loaded(periods, lines, template);
-                        // Meetings need the loaded weeks' span; then untouched days follow them.
-                        s.recompute_meetings();
-                        s.refill_from_rules();
-                    }
+                    Ok(data) => s.apply_month(data),
                     Err((site, ApiError::SignedOut)) => {
                         s.load = Load::Idle;
                         s.sign_out(site);

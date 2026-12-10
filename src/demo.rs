@@ -86,3 +86,9 @@ pub fn load_calendar_setup(s: &mut State) {
     load(s);
     s.calendar_open = true;
 }
+
+/// `--scene loading`: a month switch in progress.
+pub fn load_loading(s: &mut State) {
+    load(s);
+    s.shift_month(1);
+}
