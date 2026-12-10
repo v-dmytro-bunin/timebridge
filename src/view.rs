@@ -6,7 +6,7 @@ use rune::{Align, Color, Cx, El, ScrollSpec, TextStyle, col, el, row, text, text
 use rune_kit::headless::number_field::NumberField as HeadlessNumberField;
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Callout, Checkbox, ControlSize, Kit, NumberField, TextInput};
 
-use crate::app::{Cal, Conn, Load, Note, State};
+use crate::app::{Cal, Conn, Load, Note, Slot, State};
 use crate::model::{Period, Status};
 use crate::store::Site;
 
@@ -55,10 +55,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         page = page.child(
             el().w_full().px(20.0).pt(12.0).child(
                 Callout::warning()
-                    .title("Choose your MediaOcean line")
-                    .description("Pick the client, product and job your hours go to. Saving is off until you do, so nothing lands on the wrong job.")
+                    .title("Choose your MediaOcean rows")
+                    .description("Pick the timesheet rows your Coding and Other hours go to. Saving is off until you do, so nothing lands on the wrong job.")
                     .action(
-                        Button::new("Choose line")
+                        Button::new("Choose rows")
                             .variant(ButtonVariant::Contrast)
                             .control_size(ControlSize::Small)
                             .on_press(|s: &mut State| s.toggle_line_panel())
@@ -128,7 +128,7 @@ fn calendar_pill(s: &State, k: &Kit) -> El {
         .child(text("Meetings").font(k.ty.small_medium).color(k.c.text_base))
         .child(
             Button::new(if s.calendar == Cal::Off { "Set up" } else { "Settings" })
-                .variant(if s.calendar == Cal::Off { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
+                .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut State| s.toggle_calendar_panel())
                 .build(k),
@@ -295,86 +295,92 @@ fn calendar_panel(s: &State, k: &Kit) -> El {
     el().w_full().px(20.0).pt(12.0).child(k.elevate(card, &k.elevation.raised))
 }
 
-/// Which MediaOcean line hours go to: pick one found on your timesheets, or type the codes.
+/// Which MediaOcean rows hours go to: pick rows found on your timesheets, or type the codes.
 fn line_panel(s: &State, k: &Kit) -> El {
-    let draft = s.line_form.line();
-    let accounts = s.accounts();
-    let found = if accounts.is_empty() {
+    let draft = s.line_form.line(&s.settings.line);
+    let found = s.found_rows();
+    let list = if found.is_empty() {
         col().w_full().child(
-            text("No client lines on this month's timesheets. Switch to a month you've booked time in, or type the codes from MediaOcean.")
+            text("No client rows on this month's timesheets. Switch to a month you've booked time in, or type the codes from MediaOcean.")
                 .font(k.ty.small)
                 .color(k.c.text_muted)
                 .w_full()
                 .wrap(),
         )
     } else {
-        accounts.iter().take(6).enumerate().fold(col().w_full().gap(6.0), |list, (i, a)| {
-            let chosen = draft.same_account(a);
-            let names: Vec<&str> = [a.client_name.as_deref(), a.job_name.as_deref()].into_iter().flatten().collect();
-            let codes = a.work_codes.iter().map(|(c, _, _)| c.as_str()).collect::<Vec<_>>().join(", ");
+        found.iter().take(8).enumerate().fold(col().w_full().gap(6.0), |list, (i, f)| {
+            let is_main = draft.main.same(&f.booking);
+            let is_other = draft.other.same(&f.booking);
+            let names: Vec<&str> = [f.client_name.as_deref(), f.job_name.as_deref(), f.work_code_name.as_deref()].into_iter().flatten().collect();
+            let choose = |label: &'static str, chosen: bool, slot: Slot| {
+                Button::new(label)
+                    .variant(if chosen { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+                    .control_size(ControlSize::Small)
+                    .help(if chosen { "Hours go here" } else { "Send these hours to this row" })
+                    .on_press(move |s: &mut State| s.pick_row(i, slot))
+                    .build(k)
+            };
+            let mut info = col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text(f.booking.label()).font(tnum(k.ty.small_medium)).color(k.c.text_base));
+            if !names.is_empty() {
+                info = info.child(text(names.join(" · ")).font(k.ty.small).color(k.c.text_muted).truncate());
+            }
             list.child(
                 row()
                     .w_full()
                     .gap(10.0)
                     .center_y()
-                    .padding(10.0)
+                    .px(12.0)
+                    .py(8.0)
                     .radius(k.radius.md)
-                    .fill(if chosen { k.c.bg_deep } else { k.c.bg_base })
-                    .border(1.0, if chosen { k.c.border_strong } else { k.c.border_muted })
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                text(format!("{} · {} · {}", a.client_code, a.product_code, a.job_code))
-                                    .font(k.ty.small_medium)
-                                    .color(k.c.text_base),
-                            )
-                            .child(
-                                text(if names.is_empty() { format!("Work codes {codes}") } else { format!("{} · work codes {codes}", names.join(" · ")) })
-                                    .font(k.ty.small)
-                                    .color(k.c.text_muted)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(text(format!("{}h this month", fmt_h(a.total))).font(tnum(k.ty.small)).color(k.c.text_faint))
-                    .child(
-                        Button::new(if chosen { "Selected" } else { "Use" })
-                            .variant(if chosen { ButtonVariant::GhostMuted } else { ButtonVariant::Outline })
-                            .control_size(ControlSize::Small)
-                            .disabled(chosen)
-                            .on_press(move |s: &mut State| s.pick_account(i))
-                            .build(k),
-                    ),
+                    .fill(if is_main || is_other { k.c.bg_deep } else { k.c.bg_base })
+                    .border(1.0, if is_main || is_other { k.c.border_strong } else { k.c.border_muted })
+                    .child(info)
+                    .child(text(format!("{}h this month", fmt_h(f.total))).font(tnum(k.ty.small)).color(k.c.text_faint))
+                    .child(row().gap(6.0).child(choose("Coding", is_main, Slot::Main)).child(choose("Other", is_other, Slot::Other))),
             )
         })
     };
-    let field = |label: &'static str, hint: &'static str, width: f32, pick: fn(&mut State) -> &mut rune::TextEdit, value: &rune::TextEdit| {
-        col()
-            .gap(4.0)
-            .child(text(label).font(k.ty.small).color(k.c.text_muted))
-            .child(
-                TextInput::new(value)
-                    .label(label)
-                    .placeholder(hint)
-                    .width(Some(width))
-                    .on_edit(pick)
-                    .on_submit(|s: &mut State, _| s.apply_line())
-                    .build(k),
-            )
+    let input = |label: &'static str, hint: &'static str, width: f32, value: &rune::TextEdit, pick: fn(&mut State) -> &mut rune::TextEdit| {
+        TextInput::new(value).label(label).placeholder(hint).width(Some(width)).on_edit(pick).on_submit(|s: &mut State, _| s.apply_line()).build(k)
     };
+    let heading = |t: &'static str, w: f32| text(t).font(k.ty.small).color(k.c.text_faint).w(w);
     let f = &s.line_form;
-    let form = row()
-        .w_full()
-        .gap(10.0)
-        .child(field("Client", "ABC", 92.0, |s| &mut s.line_form.client, &f.client))
-        .child(field("Product", "01", 92.0, |s| &mut s.line_form.product, &f.product))
-        .child(field("Job", "J001", 92.0, |s| &mut s.line_form.job, &f.job))
-        .child(el().w(8.0))
-        .child(field("Coding work code", "HE", 120.0, |s| &mut s.line_form.main, &f.main))
-        .child(field("Other work code", "HJ", 120.0, |s| &mut s.line_form.other, &f.other));
+    let form = col()
+        .gap(6.0)
+        .child(
+            row()
+                .gap(10.0)
+                .child(el().w(64.0))
+                .child(heading("Client", 92.0))
+                .child(heading("Product", 92.0))
+                .child(heading("Job", 92.0))
+                .child(heading("Work code", 92.0)),
+        )
+        .child(
+            row()
+                .gap(10.0)
+                .center_y()
+                .child(text(s.settings.line.main_label.clone()).font(k.ty.small_medium).color(k.c.text_base).w(64.0))
+                .child(input("Coding client", "ABC", 92.0, &f.main.client, |s| &mut s.line_form.main.client))
+                .child(input("Coding product", "01", 92.0, &f.main.product, |s| &mut s.line_form.main.product))
+                .child(input("Coding job", "J001", 92.0, &f.main.job, |s| &mut s.line_form.main.job))
+                .child(input("Coding work code", "HE", 92.0, &f.main.work, |s| &mut s.line_form.main.work)),
+        )
+        .child(
+            row()
+                .gap(10.0)
+                .center_y()
+                .child(text(s.settings.line.other_label.clone()).font(k.ty.small_medium).color(k.c.text_base).w(64.0))
+                .child(input("Other client", "ABC", 92.0, &f.other.client, |s| &mut s.line_form.other.client))
+                .child(input("Other product", "01", 92.0, &f.other.product, |s| &mut s.line_form.other.product))
+                .child(input("Other job", "J001", 92.0, &f.other.job, |s| &mut s.line_form.other.job))
+                .child(input("Other work code", "HJ", 92.0, &f.other.work, |s| &mut s.line_form.other.work)),
+        );
     let mut footer = row().w_full().gap(8.0).center_y();
     footer = match s.line_error {
         Some(e) => footer.child(text(e).font(k.ty.small).color(k.c.danger.fg).grow(1.0).shrink().wrap()),
@@ -389,7 +395,7 @@ fn line_panel(s: &State, k: &Kit) -> El {
                 .build(k),
         )
         .child(
-            Button::new("Use this line")
+            Button::new("Use these rows")
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
                 .on_press(|s: &mut State| s.apply_line())
@@ -406,9 +412,9 @@ fn line_panel(s: &State, k: &Kit) -> El {
             col()
                 .w_full()
                 .gap(2.0)
-                .child(text("MediaOcean line").font(k.ty.body_medium).color(k.c.text_base))
+                .child(text("MediaOcean rows").font(k.ty.body_medium).color(k.c.text_base))
                 .child(
-                    text("Odoo hours go to this client, product and job: Other hours on the Other work code, the rest on the Coding one.")
+                    text("Each day's Other hours go to the Other row and the rest of its Odoo hours to the Coding row. The two can be on different products or jobs.")
                         .font(k.ty.small)
                         .color(k.c.text_muted)
                         .w_full()
@@ -416,7 +422,7 @@ fn line_panel(s: &State, k: &Kit) -> El {
                 ),
         )
         .child(text("On your timesheets").font(k.ty.small_medium).color(k.c.text_base))
-        .child(found)
+        .child(list)
         .child(form)
         .child(footer);
     el().w_full().px(20.0).pt(12.0).child(k.elevate(card, &k.elevation.raised))
@@ -484,8 +490,8 @@ fn toolbar(s: &State, k: &Kit) -> El {
         .periods
         .iter()
         .map(|p| {
-            let other = &s.desired(p)[&s.settings.line.other_work_code];
-            p.dates.iter().zip(other).filter(|(d, _)| in_month(d)).map(|(_, h)| *h).sum::<i64>()
+            let other = s.desired(p).other;
+            p.dates.iter().zip(&other).filter(|(d, _)| in_month(d)).map(|(_, h)| *h).sum::<i64>()
         })
         .sum();
     let nav = row()
@@ -550,9 +556,12 @@ fn toolbar(s: &State, k: &Kit) -> El {
         .child({
             let line = &s.settings.line;
             let (label, help) = if s.settings.line_confirmed {
-                (format!("{} · {} · {}", line.client_code, line.product_code, line.job_code), "MediaOcean line your hours go to")
+                (
+                    "MediaOcean rows".to_owned(),
+                    format!("{}: {}\n{}: {}", line.main_label, line.main.label(), line.other_label, line.other.label()),
+                )
             } else {
-                ("Choose line".to_owned(), "Choose the MediaOcean line your hours go to")
+                ("Choose rows".to_owned(), "Choose the MediaOcean rows your hours go to".to_owned())
             };
             Button::new(label)
                 .variant(if s.settings.line_confirmed { ButtonVariant::Ghost } else { ButtonVariant::Warning })
@@ -782,8 +791,8 @@ fn period_card(s: &State, p: &Period, k: &Kit) -> El {
     let status = p.status();
     let editable = status.editable();
     let desired = s.desired(p);
-    let main = &desired[&line.main_work_code];
-    let other = &desired[&line.other_work_code];
+    let main = &desired.main;
+    let other = &desired.other;
     let in_mo = p.total_hours();
     let odoo: Vec<i64> = p.dates.iter().map(|d| crate::model::to_centi(s.odoo_hours.get(d).copied().unwrap_or(0.0))).collect();
     let pending = s.pending_changes(p);
@@ -851,7 +860,7 @@ fn period_card(s: &State, p: &Period, k: &Kit) -> El {
         .w_full()
         .center_y()
         .h(34.0)
-        .child(cell_label(&format!("{} ({})", line.other_label, line.other_work_code), k))
+        .child(cell_label(&format!("{} ({})", line.other_label, line.other.work_code), k))
         .children(p.dates.iter().enumerate().map(|(i, d)| other_cell(s, *d, odoo[i] > 0 || other[i] > 0, editable, k)))
         .child(el().grow(1.0))
         .child(total_cell(&fmt_h(sum(other)), k.c.text_base, k));
@@ -861,7 +870,7 @@ fn period_card(s: &State, p: &Period, k: &Kit) -> El {
     } else {
         el()
     };
-    let main_row = value_row(&format!("{} ({})", line.main_label, line.main_work_code), main, |_| k.c.text_base, tnum(k.ty.small_medium), k);
+    let main_row = value_row(&format!("{} ({})", line.main_label, line.main.work_code), main, |_| k.c.text_base, tnum(k.ty.small_medium), k);
     let mo_row = value_row("Now in MediaOcean", &in_mo, |i| if mismatch(i) { k.c.warning.fg } else { k.c.text_faint }, tnum(k.ty.small), k);
 
     let card = col()

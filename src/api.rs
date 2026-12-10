@@ -196,7 +196,7 @@ pub struct MediaOcean<'a> {
 impl MediaOcean<'_> {
     fn url(&self, path: &str) -> String { format!("{}/rodick-services/{path}", self.base) }
 
-    /// Checks the session and returns your person code (e.g. "DBUNI") and display name.
+    /// Checks the session and returns your person code (e.g. "ABCDE") and display name.
     pub fn whoami(&self) -> Result<(String, String)> {
         let v = get_json(&self.url("timesheet/initial?indicator=1&overrideCreateTsFromPrior=&overrideDefaultTsDisplay="), self.cookie)?;
         if let Some(msg) = v["falinkException"]["message"].as_str() {

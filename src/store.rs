@@ -16,6 +16,8 @@ pub struct Settings {
     pub mediaocean_url: String,
     /// Filled in from MediaOcean after sign-in.
     pub person_code: Option<String>,
+    /// Saved under a new key: the old single-account `line` is ignored and found again.
+    #[serde(rename = "mediaocean_line")]
     pub line: Line,
     /// You confirmed `line` (or it was found on your timesheets). Saving is off until then, so
     /// hours never land on someone else's job.

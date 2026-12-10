@@ -5,7 +5,7 @@
 A native app built with [Rune](https://github.com/anomalyco/rune) that copies your Odoo hours into
 MediaOcean (Aura Time). You pick how many of each day's hours were "other" time (meetings and
 similar); those go to one MediaOcean work code (by default `HJ`, APP DEV-OTHER), and the rest go
-to another (`HE`, APP DEV-CODING), on the client/product/job line you choose.
+to another (`HE`, APP DEV-CODING), on the timesheet rows you choose.
 
 ![A month of weeks: Odoo hours, meetings, Other and Coding per day, and what MediaOcean has now](docs/screenshots/weeks.png)
 
@@ -29,11 +29,12 @@ cargo run --release          # builds both binaries; keep them in the same folde
    WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux. Log in as usual; SSO and 2FA
    work. The window closes by itself once you're in. Session cookies are saved in the OS keychain,
    so later launches start signed in.
-2. **Choose your MediaOcean line.** The client, product and job your hours go to, and the work
-   codes for Coding and Other. If your timesheets already have exactly one line with both work
-   codes, it's picked for you; otherwise *Choose line* lists the lines on your timesheets, or you
-   type the codes. Saving stays off until a line is chosen, so hours never land on someone else's
-   job. Change it any time from the line button in the toolbar.
+2. **Choose your MediaOcean rows.** The timesheet row (client · product · job · work code) for
+   Coding and the one for Other; they can be on different products or jobs. If your timesheets
+   have exactly one row with each work code (`HE` and `HJ` by default), they're picked for you.
+   Otherwise *Choose rows* lists the rows on your timesheets, or you type the codes. Saving stays
+   off until both are chosen, so hours never land on someone else's job. Change them any time
+   from *MediaOcean rows* in the toolbar.
 3. **Pick a month.** Each MediaOcean period shows four rows:
    - **Odoo:** hours per day from your Odoo timesheet lines. Editable: changing a day updates
      (or creates, or at 0 deletes) its Odoo entry. Invoiced or validated days are locked.

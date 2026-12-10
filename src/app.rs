@@ -11,7 +11,7 @@ use rune_kit::NumberFieldState;
 
 use crate::api::{ApiError, MediaOcean, Odoo, OdooLine};
 use crate::calendar;
-use crate::model::{self, Account, Line, Period};
+use crate::model::{self, Booking, Found, Line, Period};
 use crate::store::{self, Settings, Site};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,46 +96,59 @@ pub struct State {
     pub line_error: Option<&'static str>,
 }
 
-/// Editable copy of the MediaOcean line; `base` carries the fields the form doesn't show.
+/// Editable copy of the MediaOcean line: one form per row.
 pub struct LineForm {
-    base: Line,
+    pub main: BookingForm,
+    pub other: BookingForm,
+}
+
+/// Which of the line's two rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Main,
+    Other,
+}
+
+/// Codes for one row; `base` keeps what the form doesn't show (office, MediaOcean's ids).
+pub struct BookingForm {
+    base: Booking,
     pub client: TextEdit,
     pub product: TextEdit,
     pub job: TextEdit,
-    pub main: TextEdit,
-    pub other: TextEdit,
+    pub work: TextEdit,
 }
 
-impl LineForm {
-    fn new(line: &Line) -> Self {
+impl BookingForm {
+    fn new(b: &Booking) -> Self {
         Self {
-            base: line.clone(),
-            client: TextEdit::new(&line.client_code),
-            product: TextEdit::new(&line.product_code),
-            job: TextEdit::new(&line.job_code),
-            main: TextEdit::new(&line.main_work_code),
-            other: TextEdit::new(&line.other_work_code),
+            base: b.clone(),
+            client: TextEdit::new(&b.client_code),
+            product: TextEdit::new(&b.product_code),
+            job: TextEdit::new(&b.job_code),
+            work: TextEdit::new(&b.work_code),
         }
     }
 
-    pub fn line(&self) -> Line {
+    pub fn booking(&self) -> Booking {
         let t = |e: &TextEdit| e.text.trim().to_owned();
-        let mut line = Line {
+        let codes = Booking {
+            time_type: if self.base.time_type.is_empty() { "N".into() } else { self.base.time_type.clone() },
             client_code: t(&self.client),
             product_code: t(&self.product),
             job_code: t(&self.job),
-            main_work_code: t(&self.main),
-            other_work_code: t(&self.other),
-            ..self.base.clone()
+            work_code: t(&self.work),
+            ..Booking::default()
         };
-        // Typed codes for a different account: don't keep the old account's office.
-        let same = line.client_code == self.base.client_code && line.product_code == self.base.product_code && line.job_code == self.base.job_code;
-        if !same {
-            line.office_code.clear();
-            line.office_name.clear();
-        }
-        line
+        // Same row as before: keep its office and ids. Typed codes for another row: those don't belong to it.
+        if codes.same(&self.base) { Booking { time_type: codes.time_type, ..self.base.clone() } } else { codes }
     }
+}
+
+impl LineForm {
+    fn new(line: &Line) -> Self { Self { main: BookingForm::new(&line.main), other: BookingForm::new(&line.other) } }
+
+    /// The form's rows with `labels`' labels.
+    pub fn line(&self, labels: &Line) -> Line { Line { main: self.main.booking(), other: self.other.booking(), ..labels.clone() } }
 }
 
 /// One month as loaded: its periods, the Odoo lines for their days, and the newest Odoo line.
@@ -465,8 +478,8 @@ impl State {
         let day = p.dates[i];
         if let Some(v) = self.settings.other.get(&day.to_string()) { return *v; }
         let line = &self.settings.line;
-        let main = p.hours_for(line, &line.main_work_code);
-        let other = p.hours_for(line, &line.other_work_code);
+        let main = p.hours_for(&line.main);
+        let other = p.hours_for(&line.other);
         if main[i] != 0 || other[i] != 0 {
             return other[i] as f64 / 100.0;
         }
@@ -638,19 +651,26 @@ impl State {
 
     // ---------------- MediaOcean line ----------------
 
-    /// Client lines on the weeks shown.
-    pub fn accounts(&self) -> Vec<Account> { model::accounts(&self.periods) }
+    /// Client rows on the weeks shown, most hours first.
+    pub fn found_rows(&self) -> Vec<Found> { model::found_bookings(&self.periods) }
 
-    /// Until a line is confirmed, adopts the saved line (or the only line on your timesheets)
-    /// once it's found with both work codes; otherwise leaves the choice to you.
+    /// Until a line is confirmed: adopts it once both rows are found on your timesheets, each
+    /// either the saved row or the only row with the line's work code. Otherwise you choose.
     fn check_line(&mut self) {
         if self.settings.line_confirmed { return; }
-        let accounts = self.accounts();
+        let found = self.found_rows();
+        let pick = |want: &Booking| -> Option<Booking> {
+            if let Some(f) = found.iter().find(|f| f.booking.same(want)) { return Some(f.booking.clone()); }
+            let mut same_code = found.iter().filter(|f| f.booking.work_code == want.work_code);
+            match (same_code.next(), same_code.next()) {
+                (Some(only), None) => Some(only.booking.clone()),
+                _ => None,
+            }
+        };
         let line = &self.settings.line;
-        let candidate = accounts.iter().find(|a| line.same_account(a)).or(if accounts.len() == 1 { accounts.first() } else { None });
-        if let Some(a) = candidate.filter(|a| a.has_work_code(&line.main_work_code) && a.has_work_code(&line.other_work_code)) {
-            let line = line.with_account(a);
-            self.set_line(line);
+        if let (Some(main), Some(other)) = (pick(&line.main), pick(&line.other)) {
+            let line = Line { main, other, ..line.clone() };
+            if line.problem().is_none() { self.set_line(line); }
         }
     }
 
@@ -665,28 +685,24 @@ impl State {
         self.line_open = !self.line_open;
         self.line_error = None;
         if !self.line_open { return; }
-        let line = &self.settings.line;
-        let start = if self.settings.line_confirmed {
-            line.clone()
-        } else {
-            match self.accounts().first() {
-                Some(a) => guess_work_codes(line.with_account(a), a),
-                None => line.clone(),
-            }
-        };
+        let line = self.settings.line.clone();
+        let start = if self.settings.line_confirmed { line } else { guess_line(line, &self.found_rows()) };
         self.line_form = LineForm::new(&start);
     }
 
-    /// Fills the form from a line found on your timesheets.
-    pub fn pick_account(&mut self, index: usize) {
-        let Some(a) = self.accounts().into_iter().nth(index) else { return };
-        let line = guess_work_codes(self.line_form.line().with_account(&a), &a);
-        self.line_form = LineForm::new(&line);
+    /// Uses a row found on your timesheets for Coding or Other.
+    pub fn pick_row(&mut self, index: usize, slot: Slot) {
+        let Some(f) = self.found_rows().into_iter().nth(index) else { return };
+        let form = BookingForm::new(&f.booking);
+        match slot {
+            Slot::Main => self.line_form.main = form,
+            Slot::Other => self.line_form.other = form,
+        }
         self.line_error = None;
     }
 
     pub fn apply_line(&mut self) {
-        let line = self.line_form.line();
+        let line = self.line_form.line(&self.settings.line);
         if let Some(problem) = line.problem() {
             self.line_error = Some(problem);
             return;
@@ -696,11 +712,9 @@ impl State {
         self.line_error = None;
     }
 
-    pub fn desired(&self, p: &Period) -> BTreeMap<String, Vec<i64>> {
-        model::desired_hours(p, &self.settings.line, &self.odoo_hours, |d| self.other_hours(d))
-    }
+    pub fn desired(&self, p: &Period) -> model::Desired { model::desired_hours(p, &self.odoo_hours, |d| self.other_hours(d)) }
 
-    pub fn pending_changes(&self, p: &Period) -> usize { model::changes(p, &self.settings.line, &self.desired(p)).len() }
+    pub fn pending_changes(&self, p: &Period) -> usize { model::changes(p, &self.settings.line, &self.desired(p)) }
 
     pub fn press_submit(&mut self, number: i64) {
         if self.confirm_submit == Some(number) {
@@ -767,14 +781,13 @@ impl State {
     }
 }
 
-/// Keeps the line's work codes if the account uses them; otherwise takes the account's two
-/// most used codes (busiest as Coding).
-fn guess_work_codes(mut line: Line, a: &Account) -> Line {
-    if a.has_work_code(&line.main_work_code) && a.has_work_code(&line.other_work_code) { return line; }
-    let codes: Vec<&str> = a.work_codes.iter().map(|w| w.0.as_str()).collect();
-    if let Some(main) = codes.first() { line.main_work_code = (*main).to_owned(); }
-    line.other_work_code = codes.get(1).map(|c| (*c).to_owned()).unwrap_or_default();
-    line
+/// A starting point for the form: for each row, the busiest found row with its work code,
+/// else (for Coding) the busiest row of all.
+fn guess_line(line: Line, found: &[Found]) -> Line {
+    let with_code = |wc: &str| found.iter().find(|f| f.booking.work_code == wc).map(|f| f.booking.clone());
+    let main = with_code(&line.main.work_code).or_else(|| found.first().map(|f| f.booking.clone())).unwrap_or_else(|| line.main.clone());
+    let other = with_code(&line.other.work_code).unwrap_or_else(|| line.other.clone());
+    Line { main, other, ..line }
 }
 
 // ---------------- helpers run off the UI thread ----------------

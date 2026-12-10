@@ -7,131 +7,137 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// The MediaOcean line(s) Odoo time lands on. `main_work_code` gets Odoo hours minus "other";
-/// `other_work_code` gets the hours you pick per day (meetings etc.).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Line {
+/// One MediaOcean timesheet row: the account and work code hours are booked to.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Booking {
     pub time_type: String,
     pub client_code: String,
     pub product_code: String,
     pub job_code: String,
+    pub work_code: String,
     pub office_code: String,
     pub office_name: String,
-    pub main_work_code: String,
+    /// MediaOcean's ids for the codes, copied from a row on your timesheets. A new row is sent
+    /// with them, as the Aura Time page does.
+    pub client_id: Value,
+    pub product_id: Value,
+    pub job_id: Value,
+    pub work_code_id: Value,
+}
+
+impl Booking {
+    fn with_work_code(work_code: &str) -> Self { Self { time_type: "N".into(), work_code: work_code.into(), ..Self::default() } }
+
+    /// A client row with a work code; non-client time (holidays etc.) isn't a booking.
+    fn from_row(r: &Value) -> Option<Self> {
+        Some(Self {
+            time_type: str_of(r, "timeType").map(|t| t[..1].to_owned()).unwrap_or_else(|| "N".into()),
+            client_code: str_of(r, "clientCode")?,
+            product_code: str_of(r, "productCode")?,
+            job_code: str_of(r, "jobCode")?,
+            work_code: str_of(r, "workCode")?,
+            office_code: str_of(r, "officeCode").unwrap_or_default(),
+            office_name: str_of(r, "officeName").unwrap_or_default(),
+            client_id: r["clientId"].clone(),
+            product_id: r["productId"].clone(),
+            job_id: r["jobId"].clone(),
+            work_code_id: r["workCodeId"].clone(),
+        })
+    }
+
+    /// Same client, product, job and work code.
+    pub fn same(&self, o: &Booking) -> bool {
+        self.client_code == o.client_code && self.product_code == o.product_code && self.job_code == o.job_code && self.work_code == o.work_code
+    }
+
+    fn matches(&self, r: &Value) -> bool { Booking::from_row(r).is_some_and(|b| self.same(&b)) }
+
+    /// "6CD · 18 · Y001 · HJ"
+    pub fn label(&self) -> String { format!("{} · {} · {} · {}", self.client_code, self.product_code, self.job_code, self.work_code) }
+
+    fn complete(&self) -> bool {
+        [&self.client_code, &self.product_code, &self.job_code, &self.work_code].iter().all(|c| !c.is_empty())
+    }
+}
+
+/// Where Odoo time lands in MediaOcean: Odoo hours minus "other" on `main`, the "other" hours
+/// you pick per day on `other`. The two rows can be on different products or jobs.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Line {
+    pub main: Booking,
     pub main_label: String,
-    pub other_work_code: String,
+    pub other: Booking,
     pub other_label: String,
 }
 
-/// Before you pick a line: no account yet, and the work codes most people book to.
+/// Before you pick: no account yet, and the work codes most people book to.
 impl Default for Line {
     fn default() -> Self {
         Self {
-            time_type: "N".into(),
-            client_code: String::new(),
-            product_code: String::new(),
-            job_code: String::new(),
-            office_code: String::new(),
-            office_name: String::new(),
-            main_work_code: "HE".into(),
+            main: Booking::with_work_code("HE"),
             main_label: "Coding".into(),
-            other_work_code: "HJ".into(),
+            other: Booking::with_work_code("HJ"),
             other_label: "Other".into(),
         }
     }
 }
 
 impl Line {
-    /// Takes the account from `a`, keeping this line's work codes and labels.
-    pub fn with_account(&self, a: &Account) -> Self {
-        Self {
-            time_type: a.time_type.clone(),
-            client_code: a.client_code.clone(),
-            product_code: a.product_code.clone(),
-            job_code: a.job_code.clone(),
-            office_code: a.office_code.clone(),
-            office_name: a.office_name.clone(),
-            ..self.clone()
-        }
-    }
-
-    pub fn same_account(&self, a: &Account) -> bool {
-        self.client_code == a.client_code && self.product_code == a.product_code && self.job_code == a.job_code
-    }
-
-    /// Why this line can't be saved to, if it can't.
+    /// Why hours can't be saved to this line, if they can't.
     pub fn problem(&self) -> Option<&'static str> {
-        if self.client_code.is_empty() || self.product_code.is_empty() || self.job_code.is_empty() {
-            Some("Fill in the client, product and job codes")
-        } else if self.main_work_code.is_empty() || self.other_work_code.is_empty() {
-            Some("Fill in both work codes")
-        } else if self.main_work_code == self.other_work_code {
-            Some("Coding and Other need different work codes")
+        if !self.main.complete() || !self.other.complete() {
+            Some("Fill in client, product, job and work code for both rows")
+        } else if self.main.same(&self.other) {
+            Some("Coding and Other need different rows")
         } else {
             None
         }
     }
 }
 
-/// A client/product/job line found on your timesheets, with the work codes booked to it.
+/// A row found on your timesheets, with the names MediaOcean sent and hours booked to it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Account {
-    pub time_type: String,
-    pub client_code: String,
+pub struct Found {
+    pub booking: Booking,
     pub client_name: Option<String>,
-    pub product_code: String,
-    pub job_code: String,
     pub job_name: Option<String>,
-    pub office_code: String,
-    pub office_name: String,
-    /// Work code, its name if MediaOcean sent one, and hours (×100) booked, most used first.
-    pub work_codes: Vec<(String, Option<String>, i64)>,
-    /// Hours (×100) on every work code.
+    pub work_code_name: Option<String>,
+    /// Hours (×100) on the periods searched.
     pub total: i64,
 }
 
-impl Account {
-    pub fn has_work_code(&self, code: &str) -> bool { self.work_codes.iter().any(|(c, _, _)| c == code) }
-}
-
-/// Every client line on these periods, most hours first. Non-client time (holidays etc.) is left out.
-pub fn accounts(periods: &[Period]) -> Vec<Account> {
-    let mut found: Vec<Account> = Vec::new();
+/// Every client row on these periods, one per client/product/job/work code, most hours first.
+pub fn found_bookings(periods: &[Period]) -> Vec<Found> {
+    let mut found: Vec<Found> = Vec::new();
     for p in periods {
         for r in &p.rows {
-            let (Some(client), Some(product), Some(job)) = (str_of(r, "clientCode"), str_of(r, "productCode"), str_of(r, "jobCode")) else {
-                continue;
-            };
-            let idx = match found.iter().position(|a| a.client_code == client && a.product_code == product && a.job_code == job) {
-                Some(i) => i,
-                None => {
-                    found.push(Account {
-                        time_type: str_of(r, "timeType").map(|t| t[..1].to_owned()).unwrap_or_else(|| "N".into()),
-                        client_code: client,
-                        client_name: str_of(r, "clientName"),
-                        product_code: product,
-                        job_code: job,
-                        job_name: str_of(r, "jobName"),
-                        office_code: str_of(r, "officeCode").unwrap_or_default(),
-                        office_name: str_of(r, "officeName").unwrap_or_default(),
-                        work_codes: Vec::new(),
-                        total: 0,
-                    });
-                    found.len() - 1
-                }
-            };
-            let a = &mut found[idx];
+            let Some(b) = Booking::from_row(r) else { continue };
             let hours: i64 = row_hours(r, p.dates.len()).iter().sum();
-            a.total += hours;
-            if let Some(wc) = str_of(r, "workCode") {
-                match a.work_codes.iter_mut().find(|(c, _, _)| *c == wc) {
-                    Some(entry) => entry.2 += hours,
-                    None => a.work_codes.push((wc, str_of(r, "workCodeName"), hours)),
+            match found.iter_mut().find(|f| f.booking.same(&b)) {
+                Some(f) => {
+                    f.total += hours;
+                    // Keep the first ids MediaOcean gave for this row.
+                    for (mine, theirs) in [
+                        (&mut f.booking.client_id, b.client_id),
+                        (&mut f.booking.product_id, b.product_id),
+                        (&mut f.booking.job_id, b.job_id),
+                        (&mut f.booking.work_code_id, b.work_code_id),
+                    ] {
+                        if mine.is_null() { *mine = theirs; }
+                    }
                 }
+                None => found.push(Found {
+                    booking: b,
+                    client_name: str_of(r, "clientName"),
+                    job_name: str_of(r, "jobName"),
+                    work_code_name: str_of(r, "workCodeName"),
+                    total: hours,
+                }),
             }
         }
     }
-    for a in &mut found { a.work_codes.sort_by(|x, y| y.2.cmp(&x.2)); }
     found.sort_by(|x, y| y.total.cmp(&x.total));
     found
 }
@@ -222,11 +228,11 @@ impl Period {
 
     pub fn status(&self) -> Status { Status::from_code(self.status_code) }
 
-    /// Current hours (×100) on our account for one work code, per day.
-    pub fn hours_for(&self, line: &Line, work_code: &str) -> Vec<i64> {
+    /// Current hours (×100) on one row, per day.
+    pub fn hours_for(&self, booking: &Booking) -> Vec<i64> {
         self.rows
             .iter()
-            .find(|r| is_our_row(r, line) && str_of(r, "workCode").as_deref() == Some(work_code))
+            .find(|r| booking.matches(r))
             .map(|r| row_hours(r, self.dates.len()))
             .unwrap_or_else(|| vec![0; self.dates.len()])
     }
@@ -263,19 +269,15 @@ fn row_hours(r: &Value, len: usize) -> Vec<i64> {
     hours
 }
 
-fn is_our_row(r: &Value, line: &Line) -> bool {
-    str_of(r, "clientCode").as_deref() == Some(&line.client_code)
-        && str_of(r, "productCode").as_deref() == Some(&line.product_code)
-        && str_of(r, "jobCode").as_deref() == Some(&line.job_code)
+/// Hours (×100) per day for the two rows of a line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Desired {
+    pub main: Vec<i64>,
+    pub other: Vec<i64>,
 }
 
-/// Hours (×100) per work code for one period. Built from Odoo totals and the per-day "other" hours.
-pub fn desired_hours(
-    period: &Period,
-    line: &Line,
-    odoo: &BTreeMap<NaiveDate, f64>,
-    other: impl Fn(NaiveDate) -> f64,
-) -> BTreeMap<String, Vec<i64>> {
+/// One period's hours, from Odoo totals and the per-day "other" hours.
+pub fn desired_hours(period: &Period, odoo: &BTreeMap<NaiveDate, f64>, other: impl Fn(NaiveDate) -> f64) -> Desired {
     let mut main = Vec::with_capacity(period.dates.len());
     let mut oth = Vec::with_capacity(period.dates.len());
     for d in &period.dates {
@@ -284,12 +286,12 @@ pub fn desired_hours(
         main.push(to_centi(total - o));
         oth.push(to_centi(o));
     }
-    BTreeMap::from([(line.main_work_code.clone(), main), (line.other_work_code.clone(), oth)])
+    Desired { main, other: oth }
 }
 
-/// Work codes whose hours a push would change.
-pub fn changes(period: &Period, line: &Line, desired: &BTreeMap<String, Vec<i64>>) -> Vec<String> {
-    desired.iter().filter(|(wc, after)| period.hours_for(line, wc) != **after).map(|(wc, _)| wc.clone()).collect()
+/// How many of the line's two rows a push would change.
+pub fn changes(period: &Period, line: &Line, desired: &Desired) -> usize {
+    usize::from(period.hours_for(&line.main) != desired.main) + usize::from(period.hours_for(&line.other) != desired.other)
 }
 
 pub const ACTION_SAVE: &str = "1";
@@ -297,31 +299,29 @@ pub const ACTION_SUBMIT: &str = "2";
 
 /// The `/rodick-services/timesheet/upload` body, mirroring what the Aura Time page sends on Save
 /// (action "1") or Submit (action "2"). Other lines already on the timesheet are sent back as is.
-pub fn build_upload(
-    period: &Period,
-    line: &Line,
-    person_code: &str,
-    desired: &BTreeMap<String, Vec<i64>>,
-    submit: bool,
-) -> Value {
-    let mut remaining = desired.clone();
+pub fn build_upload(period: &Period, line: &Line, person_code: &str, desired: &Desired, submit: bool) -> Value {
+    let mut todo = vec![(&line.main, desired.main.clone()), (&line.other, desired.other.clone())];
     let mut timelines = Vec::new();
     let mut next_row = period.last_row.max(period.rows.iter().filter_map(|r| r["rowNumber"].as_i64()).max().unwrap_or(0)) + 1;
 
     for r in &period.rows {
-        let wc = str_of(r, "workCode").unwrap_or_default();
         let current = row_hours(r, period.dates.len());
-        let (hours, modified) = match (is_our_row(r, line), remaining.remove(&wc)) {
-            (true, Some(want)) => { let m = want != current; (want, m) }
-            _ => (current, false),
+        let (hours, modified) = match todo.iter().position(|(b, _)| b.matches(r)) {
+            Some(i) => {
+                let (_, want) = todo.remove(i);
+                let m = want != current;
+                (want, m)
+            }
+            None => (current, false),
         };
         timelines.push(timeline(r, r["rowNumber"].as_i64().unwrap_or(next_row), hours, modified));
     }
-    for (wc, hours) in remaining {
+    for (b, hours) in todo {
         if hours.iter().all(|h| *h == 0) { continue; }
         let r = json!({
-            "timeType": line.time_type, "clientCode": line.client_code, "productCode": line.product_code,
-            "jobCode": line.job_code, "workCode": wc, "officeCode": line.office_code, "officeName": line.office_name,
+            "timeType": b.time_type, "clientCode": b.client_code, "clientId": b.client_id,
+            "productCode": b.product_code, "productId": b.product_id, "jobCode": b.job_code, "jobId": b.job_id,
+            "workCode": b.work_code, "workCodeId": b.work_code_id, "officeCode": b.office_code, "officeName": b.office_name,
         });
         timelines.push(timeline(&r, next_row, hours, true));
         next_row += 1;
