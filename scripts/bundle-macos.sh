@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
+# The version shown in Finder: $VERSION (CI sets it from the tag), else Cargo.toml's.
+VERSION="${VERSION:-$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)}"
 cargo build --release
 APP=dist/Timebridge.app
 rm -rf "$APP"
@@ -17,8 +19,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Timebridge</string>
   <key>CFBundleDisplayName</key><string>Timebridge</string>
   <key>CFBundleIdentifier</key><string>local.timebridge</string>
-  <key>CFBundleVersion</key><string>0.1.0</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleExecutable</key><string>timebridge</string>
   <key>CFBundleIconFile</key><string>Timebridge</string>
   <key>CFBundlePackageType</key><string>APPL</string>

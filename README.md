@@ -52,12 +52,25 @@ once, all-day and free events skipped, optional ignore words) fill that day's Ot
 
 ## Install
 
+Download the latest `Timebridge-<version>.dmg` from
+[Releases](https://github.com/v-dmytro-bunin/timebridge/releases), open it and drag Timebridge onto
+Applications. The app is ad-hoc signed, not notarized: the first time, allow it under
+*System Settings → Privacy & Security → Open Anyway*, or run
+`xattr -dr com.apple.quarantine /Applications/Timebridge.app`.
+
+### Release
+
+Push a tag: `git tag v0.2.0 && git push origin v0.2.0`. The `Release` workflow
+(`.github/workflows/release.yml`) tests, builds the app and the DMG on macOS, and publishes the
+release with the DMG and its SHA-256. *Run workflow* by hand to get a DMG artifact without a release.
+
+### Build locally
+
 ```sh
 ./scripts/bundle-macos.sh   # dist/Timebridge.app
 ./scripts/make-dmg.sh       # dist/Timebridge.dmg with the drag-to-install window
 ```
 
-The app is ad-hoc signed: on another Mac, right-click it and choose *Open* the first time.
 
 ## How it works
 
