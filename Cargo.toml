@@ -28,6 +28,7 @@ tao = "0.38"
 cookie = "0.18"
 rrule = "0.14.0"
 chrono-tz = "0.10.4"
+muda = { version = "0.17", default-features = false }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "9d6ba8b7242468119ad2b1d83ae6bc1c859d1e31" }

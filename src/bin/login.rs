@@ -128,9 +128,14 @@ fn main() {
         std::process::exit(if header.is_empty() { 1 } else { 0 });
     };
 
+    let menu = edit_menu();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
         match event {
+            Event::NewEvents(StartCause::Init) => {
+                #[cfg(target_os = "macos")]
+                menu.init_for_nsapp();
+            }
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) | Event::NewEvents(StartCause::Poll) if find_js.is_some() => {
                 ticks += 1;
                 let hit = found.lock().unwrap().clone();
@@ -325,3 +330,26 @@ const BANNER_JS: &str = r#"
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount); else mount();
 })();
 "#;
+
+/// macOS routes ⌘C/⌘V/⌘X/⌘A/⌘Z to a web view only through the menu bar, so without an Edit menu
+/// you can't paste a password from a password manager into the sign-in form.
+fn edit_menu() -> muda::Menu {
+    use muda::{Menu, PredefinedMenuItem as Item, Submenu};
+    let app = Submenu::with_items("Timebridge", true, &[&Item::hide(None), &Item::separator(), &Item::quit(None)])
+        .expect("app menu");
+    let edit = Submenu::with_items(
+        "Edit",
+        true,
+        &[
+            &Item::undo(None),
+            &Item::redo(None),
+            &Item::separator(),
+            &Item::cut(None),
+            &Item::copy(None),
+            &Item::paste(None),
+            &Item::select_all(None),
+        ],
+    )
+    .expect("edit menu");
+    Menu::with_items(&[&app, &edit]).expect("menu bar")
+}
