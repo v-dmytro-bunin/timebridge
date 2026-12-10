@@ -1,8 +1,8 @@
 # Builds Timebridge.dmg on macOS. A `v*` tag publishes it as a GitHub Release; pushes to main and
 # manual runs (Actions → Release → Run workflow) only upload it as a build artifact.
 #
-# Build cache: GitHub lets a tag's run restore caches saved on the default branch, but not ones
-# saved by other tags. So only main saves the cache, and every tag starts from main's.
+# Build cache: GitHub lets a tag's run read cache entries saved on the default branch, but not ones
+# saved by other tags. So only main writes to the cache, and every tag reads main's.
 name: Release
 
 on:
@@ -28,17 +28,13 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install && rustc --version
 
-      - name: Restore cargo cache
-        id: cache
-        uses: actions/cache/restore@v4
+      # sccache caches each compiled crate in the GitHub Actions cache, so a dependency change only
+      # rebuilds that crate. Pinned to the v0.1.1 commit; it exports the cache token to later
+      # steps, so pin a reviewed commit when updating it.
+      - name: Build cache (sccache)
+        uses: lockyer-labs/setup-build-caching@3a847ce6490f96158e387405f5a0ef551369aadf # v0.1.1
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          # Dependencies are most of the build and only change with Cargo.lock.
-          key: macos-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: macos-cargo-
+          read-only: ${{ github.ref != 'refs/heads/main' }}
 
       - name: Tools for the installer background
         run: brew install librsvg
@@ -58,18 +54,6 @@ jobs:
           ./scripts/make-dmg.sh
           mv dist/Timebridge.dmg "dist/Timebridge-$VERSION.dmg"
           (cd dist && shasum -a 256 "Timebridge-$VERSION.dmg" | tee "Timebridge-$VERSION.dmg.sha256")
-
-      # Main only (see the top), and only when Cargo.lock changed; the app's own code rebuilds
-      # in seconds.
-      - name: Save cargo cache
-        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
