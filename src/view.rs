@@ -482,7 +482,8 @@ fn connection(site: Site, conn: &Conn, k: &Kit) -> El {
 
 fn toolbar(s: &State, k: &Kit) -> El {
     let month = s.month.format("%B %Y").to_string();
-    let enabled = s.connected() && s.load != Load::Loading;
+    // Saving waits for a cached month's fresh copy, so it never writes over newer data.
+    let enabled = s.connected() && s.load != Load::Loading && !s.refreshing;
     let to_save = s.periods.iter().filter(|p| p.status().editable() && s.pending_changes(p) > 0).count();
     let in_month = |d: &NaiveDate| d.year() == s.month.year() && d.month() == s.month.month();
     let odoo_total: f64 = s.odoo_hours.iter().filter(|(d, _)| in_month(d)).map(|(_, h)| h).sum();
@@ -515,11 +516,16 @@ fn toolbar(s: &State, k: &Kit) -> El {
         .px(20.0)
         .pt(14.0)
         .pb(10.0)
-        .gap(18.0)
+        .gap(12.0)
         .center_y()
         .child(nav)
         .child(stat("Odoo", hours_label(crate::model::to_centi(odoo_total))))
         .child(stat(&s.settings.line.other_label, hours_label(other_total)))
+        .child(match (&s.refresh_failed, s.refreshing) {
+            (_, true) => text("Updating…").font(k.ty.small).color(k.c.text_faint).help("Showing this month as last loaded while the latest loads"),
+            (Some(m), false) => text("Couldn't update").font(k.ty.small).color(k.c.warning.fg).help(format!("Showing this month as last loaded. {m}")),
+            (None, false) => el(),
+        })
         .child(el().grow(1.0))
         .child(
             row()
@@ -557,7 +563,7 @@ fn toolbar(s: &State, k: &Kit) -> El {
             let line = &s.settings.line;
             let (label, help) = if s.settings.line_confirmed {
                 (
-                    "MediaOcean rows".to_owned(),
+                    "Rows".to_owned(),
                     format!("{}: {}\n{}: {}", line.main_label, line.main.label(), line.other_label, line.other.label()),
                 )
             } else {
@@ -796,7 +802,7 @@ fn period_card(s: &State, p: &Period, k: &Kit) -> El {
     let in_mo = p.total_hours();
     let odoo: Vec<i64> = p.dates.iter().map(|d| crate::model::to_centi(s.odoo_hours.get(d).copied().unwrap_or(0.0))).collect();
     let pending = s.pending_changes(p);
-    let busy = s.busy.contains(&n);
+    let busy = s.busy.contains(&n) || s.refreshing;
 
     let range = match (p.dates.first(), p.dates.last()) {
         (Some(a), Some(b)) if a == b => a.format("%a %b %-d").to_string(),

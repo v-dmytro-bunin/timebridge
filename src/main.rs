@@ -21,7 +21,7 @@ fn main() {
     rune::prewarm_gpu();
 
     let spec = AppSpec::<State> {
-        scenes: &[("demo", demo::load), ("calendar", demo::load_calendar), ("calendar-setup", demo::load_calendar_setup), ("loading", demo::load_loading), ("line-setup", demo::load_line_setup), ("line-needed", demo::load_line_needed)],
+        scenes: &[("demo", demo::load), ("calendar", demo::load_calendar), ("calendar-setup", demo::load_calendar_setup), ("loading", demo::load_loading), ("line-setup", demo::load_line_setup), ("line-needed", demo::load_line_needed), ("refreshing", demo::load_refreshing)],
         ..AppSpec::new("Timebridge", (860.0, 760.0), || unreachable!(), view::view)
     };
     let app = App::new(spec).chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((18.0, 19.0)), drag_regions: true });

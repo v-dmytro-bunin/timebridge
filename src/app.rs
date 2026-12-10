@@ -61,6 +61,12 @@ pub struct State {
     pub month: NaiveDate,
     pub load: Load,
     load_gen: u64,
+    /// Months loaded this session. A cached month shows at once and refreshes in the background.
+    cache: BTreeMap<NaiveDate, MonthData>,
+    /// Showing a cached month while its fresh copy loads.
+    pub refreshing: bool,
+    /// The last background refresh of a cached month failed; what's shown may be out of date.
+    pub refresh_failed: Option<String>,
     pub odoo_hours: BTreeMap<NaiveDate, f64>,
     odoo_lines: BTreeMap<NaiveDate, Vec<OdooLine>>,
     /// The entry new Odoo lines copy their project and task from.
@@ -152,6 +158,7 @@ impl LineForm {
 }
 
 /// One month as loaded: its periods, the Odoo lines for their days, and the newest Odoo line.
+#[derive(Clone, PartialEq)]
 struct MonthData {
     periods: Vec<Period>,
     lines: BTreeMap<NaiveDate, Vec<OdooLine>>,
@@ -186,6 +193,9 @@ impl State {
             month: first_of_month(Local::now().date_naive()),
             load: Load::Idle,
             load_gen: 0,
+            cache: BTreeMap::new(),
+            refreshing: false,
+            refresh_failed: None,
             odoo_hours: BTreeMap::new(),
             odoo_lines: BTreeMap::new(),
             odoo_template: None,
@@ -257,6 +267,7 @@ impl State {
 
     pub fn sign_out(&mut self, site: Site) {
         store::forget_cookie(site);
+        self.cache.clear();
         *self.conn_mut(site) = Conn::SignedOut;
         match site {
             Site::Odoo => { self.odoo_cookie = None; self.odoo_uid = None; }
@@ -305,11 +316,17 @@ impl State {
     pub fn shift_month(&mut self, months: i32) {
         let Some(m) = add_months(self.month, months) else { return };
         self.month = m;
-        self.periods.clear();
-        self.odoo_lines.clear();
-        self.odoo_hours.clear();
         self.notes.clear();
-        self.load = Load::Loading;
+        self.refresh_failed = None;
+        match self.cache.get(&m).cloned() {
+            Some(data) => self.apply_month(data),
+            None => {
+                self.periods.clear();
+                self.odoo_lines.clear();
+                self.odoo_hours.clear();
+                self.load = Load::Loading;
+            }
+        }
         self.fetch_month(m);
     }
 
@@ -332,7 +349,8 @@ impl State {
         };
         self.load_gen += 1;
         let generation = self.load_gen;
-        self.load = Load::Loading;
+        // With the month already on screen (cached, or a reload), keep it there while this loads.
+        if self.periods.is_empty() { self.load = Load::Loading; } else { self.refreshing = true; }
         self.confirm_submit = None;
         let (from, to) = (month, last_of_month(month));
         let (odoo_url, mo_url) = (self.settings.odoo_url.clone(), self.settings.mediaocean_url.clone());
@@ -368,18 +386,38 @@ impl State {
                     s.calendar_fetched = Some(std::time::Instant::now());
                     s.calendar_loaded(ics);
                 }
+                if let Ok(data) = &result { s.cache.insert(month, data.clone()); }
                 if s.load_gen != generation || s.month != month { return; }
                 tx.instant();
+                let showing = s.refreshing;
+                s.refreshing = false;
                 match result {
-                    Ok(data) => s.apply_month(data),
+                    // Unchanged since the cached copy: leave the screen (and any field you're in) alone.
+                    Ok(data) if showing && s.shown_data() == data => s.refresh_failed = None,
+                    Ok(data) => {
+                        s.refresh_failed = None;
+                        s.apply_month(data);
+                    }
                     Err((site, ApiError::SignedOut)) => {
                         s.load = Load::Idle;
                         s.sign_out(site);
                     }
+                    Err((site, ApiError::Other(m))) if showing => s.refresh_failed = Some(format!("{}: {m}", site.name())),
                     Err((site, ApiError::Other(m))) => s.load = Load::Failed(format!("{}: {m}", site.name())),
                 }
             });
         });
+    }
+
+    /// The month on screen, as it would be cached.
+    fn shown_data(&self) -> MonthData {
+        MonthData { periods: self.periods.clone(), lines: self.odoo_lines.clone(), template: self.odoo_template.clone() }
+    }
+
+    /// After a write: other cached months may be out of date; the one on screen already shows it.
+    fn wrote(&mut self) {
+        self.cache.clear();
+        if self.load == Load::Ready && !self.refreshing { self.cache.insert(self.month, self.shown_data()); }
     }
 
     /// Headless scenes: pretend both sessions are live and show this data.
@@ -437,11 +475,14 @@ impl State {
             let fresh = odoo.lines(uid, day, day);
             handle.update(move |s, _| {
                 s.odoo_busy.remove(&day);
-                if let Ok(mut fresh) = fresh {
-                    s.set_odoo_day(day, fresh.remove(&day).unwrap_or_default());
-                } else {
-                    s.set_odoo_day(day, lines);
+                // You may have switched months meanwhile; then only the cache needs to forget it.
+                if s.period_of(day).is_some() {
+                    match fresh {
+                        Ok(mut fresh) => s.set_odoo_day(day, fresh.remove(&day).unwrap_or_default()),
+                        Err(_) => s.set_odoo_day(day, lines),
+                    }
                 }
+                s.wrote();
                 let note = match written {
                     Ok(()) => Note::Ok(format!("Odoo updated for {}", day.format("%a %b %-d"))),
                     Err(ApiError::SignedOut) => {
@@ -766,6 +807,7 @@ impl State {
                 if let Some(fresh) = refreshed {
                     if let Some(slot) = s.periods.iter_mut().find(|p| p.number == number) { *slot = fresh; }
                 }
+                s.wrote();
                 let note = match outcome {
                     Ok(errors) if errors.is_empty() => Note::Ok(if submit { "Submitted".into() } else { "Saved".into() }),
                     Ok(errors) => Note::Err(errors.join(" · ")),

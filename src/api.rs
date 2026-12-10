@@ -160,7 +160,7 @@ impl Odoo<'_> {
 const LINE_FIELDS: [&str; 6] = ["date", "unit_amount", "project_id", "task_id", "name", "readonly_timesheet"];
 
 /// One Odoo timesheet entry.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OdooLine {
     pub id: i64,
     pub date: NaiveDate,

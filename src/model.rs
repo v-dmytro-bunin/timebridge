@@ -187,7 +187,7 @@ impl Status {
 }
 
 /// One MediaOcean timesheet period (a week, cut at month boundaries).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Period {
     pub number: i64,
     pub dates: Vec<NaiveDate>,

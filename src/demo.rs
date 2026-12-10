@@ -104,6 +104,12 @@ pub fn load_line_needed(s: &mut State) {
     s.settings.line_confirmed = false;
 }
 
+/// `--scene refreshing`: a month shown from the cache while its fresh copy loads.
+pub fn load_refreshing(s: &mut State) {
+    load(s);
+    s.refreshing = true;
+}
+
 /// `--scene loading`: a month switch in progress.
 pub fn load_loading(s: &mut State) {
     load(s);
