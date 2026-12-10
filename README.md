@@ -4,8 +4,8 @@
 
 A native app built with [Rune](https://github.com/anomalyco/rune) that copies your Odoo hours into
 MediaOcean (Aura Time). You pick how many of each day's hours were "other" time (meetings and
-similar); those go to MediaOcean work code `HJ` (APP DEV-OTHER), and the rest go to `HE`
-(APP DEV-CODING).
+similar); those go to one MediaOcean work code (by default `HJ`, APP DEV-OTHER), and the rest go
+to another (`HE`, APP DEV-CODING), on the client/product/job line you choose.
 
 ![A month of weeks: Odoo hours, meetings, Other and Coding per day, and what MediaOcean has now](docs/screenshots/weeks.png)
 
@@ -29,7 +29,12 @@ cargo run --release          # builds both binaries; keep them in the same folde
    WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux. Log in as usual; SSO and 2FA
    work. The window closes by itself once you're in. Session cookies are saved in the OS keychain,
    so later launches start signed in.
-2. **Pick a month.** Each MediaOcean period shows four rows:
+2. **Choose your MediaOcean line.** The client, product and job your hours go to, and the work
+   codes for Coding and Other. If your timesheets already have exactly one line with both work
+   codes, it's picked for you; otherwise *Choose line* lists the lines on your timesheets, or you
+   type the codes. Saving stays off until a line is chosen, so hours never land on someone else's
+   job. Change it any time from the line button in the toolbar.
+3. **Pick a month.** Each MediaOcean period shows four rows:
    - **Odoo:** hours per day from your Odoo timesheet lines. Editable: changing a day updates
      (or creates, or at 0 deletes) its Odoo entry. Invoiced or validated days are locked.
    - **Meetings:** with a calendar connected, each day's meeting time (see below).
@@ -38,7 +43,7 @@ cargo run --release          # builds both binaries; keep them in the same folde
      when no calendar is connected (only on days with at least 4 hours).
    - **Coding (HE):** Odoo hours minus Other.
    - **In MediaOcean:** what MediaOcean has now. Days that differ show in amber.
-3. **Push.** *Save* stores the week without submitting it. *Submit* asks for a second click, then
+4. **Push.** *Save* stores the week without submitting it. *Submit* asks for a second click, then
    sends the week for approval. *Save N weeks* saves every week that has changes. Submitted and
    approved weeks are locked and never touched.
 

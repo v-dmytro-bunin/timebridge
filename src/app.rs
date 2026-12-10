@@ -11,7 +11,7 @@ use rune_kit::NumberFieldState;
 
 use crate::api::{ApiError, MediaOcean, Odoo, OdooLine};
 use crate::calendar;
-use crate::model::{self, Period};
+use crate::model::{self, Account, Line, Period};
 use crate::store::{self, Settings, Site};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +90,52 @@ pub struct State {
     pub calendar_finding: bool,
     pub calendar_link: TextEdit,
     pub calendar_ignore: TextEdit,
+    /// The MediaOcean line panel and its form.
+    pub line_open: bool,
+    pub line_form: LineForm,
+    pub line_error: Option<&'static str>,
+}
+
+/// Editable copy of the MediaOcean line; `base` carries the fields the form doesn't show.
+pub struct LineForm {
+    base: Line,
+    pub client: TextEdit,
+    pub product: TextEdit,
+    pub job: TextEdit,
+    pub main: TextEdit,
+    pub other: TextEdit,
+}
+
+impl LineForm {
+    fn new(line: &Line) -> Self {
+        Self {
+            base: line.clone(),
+            client: TextEdit::new(&line.client_code),
+            product: TextEdit::new(&line.product_code),
+            job: TextEdit::new(&line.job_code),
+            main: TextEdit::new(&line.main_work_code),
+            other: TextEdit::new(&line.other_work_code),
+        }
+    }
+
+    pub fn line(&self) -> Line {
+        let t = |e: &TextEdit| e.text.trim().to_owned();
+        let mut line = Line {
+            client_code: t(&self.client),
+            product_code: t(&self.product),
+            job_code: t(&self.job),
+            main_work_code: t(&self.main),
+            other_work_code: t(&self.other),
+            ..self.base.clone()
+        };
+        // Typed codes for a different account: don't keep the old account's office.
+        let same = line.client_code == self.base.client_code && line.product_code == self.base.product_code && line.job_code == self.base.job_code;
+        if !same {
+            line.office_code.clear();
+            line.office_name.clear();
+        }
+        line
+    }
 }
 
 /// One month as loaded: its periods, the Odoo lines for their days, and the newest Odoo line.
@@ -147,6 +193,9 @@ impl State {
             calendar_finding: false,
             calendar_link: TextEdit::new(""),
             calendar_ignore: TextEdit::new(&ignore),
+            line_open: false,
+            line_form: LineForm::new(&Line::default()),
+            line_error: None,
         }
     }
 
@@ -255,6 +304,7 @@ impl State {
 
     fn apply_month(&mut self, data: MonthData) {
         self.loaded(data.periods, data.lines, data.template);
+        self.check_line();
         // Meetings need the loaded weeks' span; then untouched days follow them.
         self.recompute_meetings();
         self.refill_from_rules();
@@ -327,6 +377,9 @@ impl State {
         self.settings.other.clear();
         let template = lines.values().flatten().last().cloned();
         self.loaded(periods, lines, template);
+        self.settings.line = Line::default();
+        self.settings.line_confirmed = false;
+        self.check_line();
     }
 
     fn loaded(&mut self, periods: Vec<Period>, lines: BTreeMap<NaiveDate, Vec<OdooLine>>, template: Option<OdooLine>) {
@@ -583,6 +636,66 @@ impl State {
 
     // ---------------- pushing ----------------
 
+    // ---------------- MediaOcean line ----------------
+
+    /// Client lines on the weeks shown.
+    pub fn accounts(&self) -> Vec<Account> { model::accounts(&self.periods) }
+
+    /// Until a line is confirmed, adopts the saved line (or the only line on your timesheets)
+    /// once it's found with both work codes; otherwise leaves the choice to you.
+    fn check_line(&mut self) {
+        if self.settings.line_confirmed { return; }
+        let accounts = self.accounts();
+        let line = &self.settings.line;
+        let candidate = accounts.iter().find(|a| line.same_account(a)).or(if accounts.len() == 1 { accounts.first() } else { None });
+        if let Some(a) = candidate.filter(|a| a.has_work_code(&line.main_work_code) && a.has_work_code(&line.other_work_code)) {
+            let line = line.with_account(a);
+            self.set_line(line);
+        }
+    }
+
+    fn set_line(&mut self, line: Line) {
+        self.settings.line = line;
+        self.settings.line_confirmed = true;
+        self.settings.save_in_background();
+        for p in self.periods.clone() { self.init_other_fields(&p); }
+    }
+
+    pub fn toggle_line_panel(&mut self) {
+        self.line_open = !self.line_open;
+        self.line_error = None;
+        if !self.line_open { return; }
+        let line = &self.settings.line;
+        let start = if self.settings.line_confirmed {
+            line.clone()
+        } else {
+            match self.accounts().first() {
+                Some(a) => guess_work_codes(line.with_account(a), a),
+                None => line.clone(),
+            }
+        };
+        self.line_form = LineForm::new(&start);
+    }
+
+    /// Fills the form from a line found on your timesheets.
+    pub fn pick_account(&mut self, index: usize) {
+        let Some(a) = self.accounts().into_iter().nth(index) else { return };
+        let line = guess_work_codes(self.line_form.line().with_account(&a), &a);
+        self.line_form = LineForm::new(&line);
+        self.line_error = None;
+    }
+
+    pub fn apply_line(&mut self) {
+        let line = self.line_form.line();
+        if let Some(problem) = line.problem() {
+            self.line_error = Some(problem);
+            return;
+        }
+        self.set_line(line);
+        self.line_open = false;
+        self.line_error = None;
+    }
+
     pub fn desired(&self, p: &Period) -> BTreeMap<String, Vec<i64>> {
         model::desired_hours(p, &self.settings.line, &self.odoo_hours, |d| self.other_hours(d))
     }
@@ -616,6 +729,10 @@ impl State {
             return;
         };
         if !p.status().editable() || self.busy.contains(&number) { return; }
+        if !self.settings.line_confirmed || self.settings.line.problem().is_some() {
+            self.notes.insert(number, Note::Err("Choose your MediaOcean line first".into()));
+            return;
+        }
         // Remember every day's "other" for this week so it survives a relaunch.
         for d in &p.dates { self.settings.other.insert(d.to_string(), self.other_hours(*d)); }
         self.settings.save_in_background();
@@ -648,6 +765,16 @@ impl State {
             });
         });
     }
+}
+
+/// Keeps the line's work codes if the account uses them; otherwise takes the account's two
+/// most used codes (busiest as Coding).
+fn guess_work_codes(mut line: Line, a: &Account) -> Line {
+    if a.has_work_code(&line.main_work_code) && a.has_work_code(&line.other_work_code) { return line; }
+    let codes: Vec<&str> = a.work_codes.iter().map(|w| w.0.as_str()).collect();
+    if let Some(main) = codes.first() { line.main_work_code = (*main).to_owned(); }
+    line.other_work_code = codes.get(1).map(|c| (*c).to_owned()).unwrap_or_default();
+    line
 }
 
 // ---------------- helpers run off the UI thread ----------------

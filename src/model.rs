@@ -23,21 +23,117 @@ pub struct Line {
     pub other_label: String,
 }
 
+/// Before you pick a line: no account yet, and the work codes most people book to.
 impl Default for Line {
     fn default() -> Self {
         Self {
             time_type: "N".into(),
-            client_code: "6CD".into(),
-            product_code: "18".into(),
-            job_code: "Y001".into(),
-            office_code: "01".into(),
-            office_name: "Choreograph".into(),
+            client_code: String::new(),
+            product_code: String::new(),
+            job_code: String::new(),
+            office_code: String::new(),
+            office_name: String::new(),
             main_work_code: "HE".into(),
             main_label: "Coding".into(),
             other_work_code: "HJ".into(),
             other_label: "Other".into(),
         }
     }
+}
+
+impl Line {
+    /// Takes the account from `a`, keeping this line's work codes and labels.
+    pub fn with_account(&self, a: &Account) -> Self {
+        Self {
+            time_type: a.time_type.clone(),
+            client_code: a.client_code.clone(),
+            product_code: a.product_code.clone(),
+            job_code: a.job_code.clone(),
+            office_code: a.office_code.clone(),
+            office_name: a.office_name.clone(),
+            ..self.clone()
+        }
+    }
+
+    pub fn same_account(&self, a: &Account) -> bool {
+        self.client_code == a.client_code && self.product_code == a.product_code && self.job_code == a.job_code
+    }
+
+    /// Why this line can't be saved to, if it can't.
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.client_code.is_empty() || self.product_code.is_empty() || self.job_code.is_empty() {
+            Some("Fill in the client, product and job codes")
+        } else if self.main_work_code.is_empty() || self.other_work_code.is_empty() {
+            Some("Fill in both work codes")
+        } else if self.main_work_code == self.other_work_code {
+            Some("Coding and Other need different work codes")
+        } else {
+            None
+        }
+    }
+}
+
+/// A client/product/job line found on your timesheets, with the work codes booked to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub time_type: String,
+    pub client_code: String,
+    pub client_name: Option<String>,
+    pub product_code: String,
+    pub job_code: String,
+    pub job_name: Option<String>,
+    pub office_code: String,
+    pub office_name: String,
+    /// Work code, its name if MediaOcean sent one, and hours (×100) booked, most used first.
+    pub work_codes: Vec<(String, Option<String>, i64)>,
+    /// Hours (×100) on every work code.
+    pub total: i64,
+}
+
+impl Account {
+    pub fn has_work_code(&self, code: &str) -> bool { self.work_codes.iter().any(|(c, _, _)| c == code) }
+}
+
+/// Every client line on these periods, most hours first. Non-client time (holidays etc.) is left out.
+pub fn accounts(periods: &[Period]) -> Vec<Account> {
+    let mut found: Vec<Account> = Vec::new();
+    for p in periods {
+        for r in &p.rows {
+            let (Some(client), Some(product), Some(job)) = (str_of(r, "clientCode"), str_of(r, "productCode"), str_of(r, "jobCode")) else {
+                continue;
+            };
+            let idx = match found.iter().position(|a| a.client_code == client && a.product_code == product && a.job_code == job) {
+                Some(i) => i,
+                None => {
+                    found.push(Account {
+                        time_type: str_of(r, "timeType").map(|t| t[..1].to_owned()).unwrap_or_else(|| "N".into()),
+                        client_code: client,
+                        client_name: str_of(r, "clientName"),
+                        product_code: product,
+                        job_code: job,
+                        job_name: str_of(r, "jobName"),
+                        office_code: str_of(r, "officeCode").unwrap_or_default(),
+                        office_name: str_of(r, "officeName").unwrap_or_default(),
+                        work_codes: Vec::new(),
+                        total: 0,
+                    });
+                    found.len() - 1
+                }
+            };
+            let a = &mut found[idx];
+            let hours: i64 = row_hours(r, p.dates.len()).iter().sum();
+            a.total += hours;
+            if let Some(wc) = str_of(r, "workCode") {
+                match a.work_codes.iter_mut().find(|(c, _, _)| *c == wc) {
+                    Some(entry) => entry.2 += hours,
+                    None => a.work_codes.push((wc, str_of(r, "workCodeName"), hours)),
+                }
+            }
+        }
+    }
+    for a in &mut found { a.work_codes.sort_by(|x, y| y.2.cmp(&x.2)); }
+    found.sort_by(|x, y| y.total.cmp(&x.total));
+    found
 }
 
 /// MediaOcean timesheet status codes (`TIMESHEET_DISPLAY_STATUS` in the Aura Time bundle).

@@ -49,6 +49,25 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.calendar_open {
         page = page.child(calendar_panel(s, k));
     }
+    if s.line_open {
+        page = page.child(line_panel(s, k));
+    } else if s.connected() && !s.settings.line_confirmed && s.load == Load::Ready {
+        page = page.child(
+            el().w_full().px(20.0).pt(12.0).child(
+                Callout::warning()
+                    .title("Choose your MediaOcean line")
+                    .description("Pick the client, product and job your hours go to. Saving is off until you do, so nothing lands on the wrong job.")
+                    .action(
+                        Button::new("Choose line")
+                            .variant(ButtonVariant::Contrast)
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut State| s.toggle_line_panel())
+                            .build(k),
+                    )
+                    .build(k),
+            ),
+        );
+    }
     if s.connected() {
         page = page.child(toolbar(s, k));
     }
@@ -276,6 +295,133 @@ fn calendar_panel(s: &State, k: &Kit) -> El {
     el().w_full().px(20.0).pt(12.0).child(k.elevate(card, &k.elevation.raised))
 }
 
+/// Which MediaOcean line hours go to: pick one found on your timesheets, or type the codes.
+fn line_panel(s: &State, k: &Kit) -> El {
+    let draft = s.line_form.line();
+    let accounts = s.accounts();
+    let found = if accounts.is_empty() {
+        col().w_full().child(
+            text("No client lines on this month's timesheets. Switch to a month you've booked time in, or type the codes from MediaOcean.")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .w_full()
+                .wrap(),
+        )
+    } else {
+        accounts.iter().take(6).enumerate().fold(col().w_full().gap(6.0), |list, (i, a)| {
+            let chosen = draft.same_account(a);
+            let names: Vec<&str> = [a.client_name.as_deref(), a.job_name.as_deref()].into_iter().flatten().collect();
+            let codes = a.work_codes.iter().map(|(c, _, _)| c.as_str()).collect::<Vec<_>>().join(", ");
+            list.child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .padding(10.0)
+                    .radius(k.radius.md)
+                    .fill(if chosen { k.c.bg_deep } else { k.c.bg_base })
+                    .border(1.0, if chosen { k.c.border_strong } else { k.c.border_muted })
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                text(format!("{} · {} · {}", a.client_code, a.product_code, a.job_code))
+                                    .font(k.ty.small_medium)
+                                    .color(k.c.text_base),
+                            )
+                            .child(
+                                text(if names.is_empty() { format!("Work codes {codes}") } else { format!("{} · work codes {codes}", names.join(" · ")) })
+                                    .font(k.ty.small)
+                                    .color(k.c.text_muted)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(text(format!("{}h this month", fmt_h(a.total))).font(tnum(k.ty.small)).color(k.c.text_faint))
+                    .child(
+                        Button::new(if chosen { "Selected" } else { "Use" })
+                            .variant(if chosen { ButtonVariant::GhostMuted } else { ButtonVariant::Outline })
+                            .control_size(ControlSize::Small)
+                            .disabled(chosen)
+                            .on_press(move |s: &mut State| s.pick_account(i))
+                            .build(k),
+                    ),
+            )
+        })
+    };
+    let field = |label: &'static str, hint: &'static str, width: f32, pick: fn(&mut State) -> &mut rune::TextEdit, value: &rune::TextEdit| {
+        col()
+            .gap(4.0)
+            .child(text(label).font(k.ty.small).color(k.c.text_muted))
+            .child(
+                TextInput::new(value)
+                    .label(label)
+                    .placeholder(hint)
+                    .width(Some(width))
+                    .on_edit(pick)
+                    .on_submit(|s: &mut State, _| s.apply_line())
+                    .build(k),
+            )
+    };
+    let f = &s.line_form;
+    let form = row()
+        .w_full()
+        .gap(10.0)
+        .child(field("Client", "ABC", 92.0, |s| &mut s.line_form.client, &f.client))
+        .child(field("Product", "01", 92.0, |s| &mut s.line_form.product, &f.product))
+        .child(field("Job", "J001", 92.0, |s| &mut s.line_form.job, &f.job))
+        .child(el().w(8.0))
+        .child(field("Coding work code", "HE", 120.0, |s| &mut s.line_form.main, &f.main))
+        .child(field("Other work code", "HJ", 120.0, |s| &mut s.line_form.other, &f.other));
+    let mut footer = row().w_full().gap(8.0).center_y();
+    footer = match s.line_error {
+        Some(e) => footer.child(text(e).font(k.ty.small).color(k.c.danger.fg).grow(1.0).shrink().wrap()),
+        None => footer.child(el().grow(1.0)),
+    };
+    footer = footer
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut State| s.toggle_line_panel())
+                .build(k),
+        )
+        .child(
+            Button::new("Use this line")
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut State| s.apply_line())
+                .build(k),
+        );
+    let card = col()
+        .w_full()
+        .padding(16.0)
+        .gap(12.0)
+        .radius(k.radius.lg)
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_muted)
+        .child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(text("MediaOcean line").font(k.ty.body_medium).color(k.c.text_base))
+                .child(
+                    text("Odoo hours go to this client, product and job: Other hours on the Other work code, the rest on the Coding one.")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .w_full()
+                        .wrap(),
+                ),
+        )
+        .child(text("On your timesheets").font(k.ty.small_medium).color(k.c.text_base))
+        .child(found)
+        .child(form)
+        .child(footer);
+    el().w_full().px(20.0).pt(12.0).child(k.elevate(card, &k.elevation.raised))
+}
+
 fn conn_color(conn: &Conn, k: &Kit) -> Color {
     match conn {
         Conn::Connected(_) => k.c.success.fg,
@@ -401,6 +547,20 @@ fn toolbar(s: &State, k: &Kit) -> El {
         } else {
             el()
         })
+        .child({
+            let line = &s.settings.line;
+            let (label, help) = if s.settings.line_confirmed {
+                (format!("{} · {} · {}", line.client_code, line.product_code, line.job_code), "MediaOcean line your hours go to")
+            } else {
+                ("Choose line".to_owned(), "Choose the MediaOcean line your hours go to")
+            };
+            Button::new(label)
+                .variant(if s.settings.line_confirmed { ButtonVariant::Ghost } else { ButtonVariant::Warning })
+                .control_size(ControlSize::Small)
+                .help(help)
+                .on_press(|s: &mut State| s.toggle_line_panel())
+                .build(k)
+        })
         .child(
             Button::new("Reload")
                 .variant(ButtonVariant::Ghost)
@@ -417,7 +577,7 @@ fn toolbar(s: &State, k: &Kit) -> El {
             })
             .variant(ButtonVariant::Contrast)
             .control_size(ControlSize::Small)
-            .disabled(!enabled || to_save == 0)
+            .disabled(!enabled || to_save == 0 || !s.settings.line_confirmed)
             .on_press(|s: &mut State| s.save_all())
             .build(k),
         )
@@ -650,7 +810,7 @@ fn period_card(s: &State, p: &Period, k: &Kit) -> El {
             Button::new("Save")
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
-                .disabled(!editable || busy || pending == 0)
+                .disabled(!editable || busy || pending == 0 || !s.settings.line_confirmed)
                 .help("Save to MediaOcean without submitting")
                 .on_press(move |s: &mut State| s.push(n, false))
                 .build(k),
@@ -659,7 +819,7 @@ fn period_card(s: &State, p: &Period, k: &Kit) -> El {
             Button::new(if confirming { "Confirm submit" } else { "Submit" })
                 .variant(if confirming { ButtonVariant::Warning } else { ButtonVariant::Contrast })
                 .control_size(ControlSize::Small)
-                .disabled(!editable || busy || main.iter().chain(other).all(|h| *h == 0))
+                .disabled(!editable || busy || !s.settings.line_confirmed || main.iter().chain(other).all(|h| *h == 0))
                 .help("Save and submit this week for approval")
                 .on_press(move |s: &mut State| s.press_submit(n))
                 .build(k),

@@ -87,6 +87,23 @@ pub fn load_calendar_setup(s: &mut State) {
     s.calendar_open = true;
 }
 
+/// `--scene line-setup`: someone with two jobs picking the line their hours go to.
+pub fn load_line_setup(s: &mut State) {
+    load(s);
+    if let Some(p) = s.periods.first_mut() {
+        p.rows.push(json!({ "timeType": "N", "clientCode": "4QX", "productCode": "02", "jobCode": "K210", "workCode": "DV",
+                            "officeCode": "01", "officeName": "Choreograph", "rowNumber": 3, "hoursList": { "hours": [0, 400, 400, 0, 0, 0, 0] } }));
+    }
+    s.settings.line_confirmed = false;
+    s.toggle_line_panel();
+}
+
+/// `--scene line-needed`: signed in, but no line chosen yet.
+pub fn load_line_needed(s: &mut State) {
+    load(s);
+    s.settings.line_confirmed = false;
+}
+
 /// `--scene loading`: a month switch in progress.
 pub fn load_loading(s: &mut State) {
     load(s);

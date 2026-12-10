@@ -17,6 +17,9 @@ pub struct Settings {
     /// Filled in from MediaOcean after sign-in.
     pub person_code: Option<String>,
     pub line: Line,
+    /// You confirmed `line` (or it was found on your timesheets). Saving is off until then, so
+    /// hours never land on someone else's job.
+    pub line_confirmed: bool,
     /// "Other" hours a day gets until you change it.
     pub default_other: f64,
     /// Days with fewer Odoo hours than this get no default "other" time.
@@ -34,6 +37,7 @@ impl Default for Settings {
             mediaocean_url: "https://go.mediaocean.com".into(),
             person_code: None,
             line: Line::default(),
+            line_confirmed: false,
             default_other: 1.0,
             min_day_for_default: 4.0,
             other: BTreeMap::new(),

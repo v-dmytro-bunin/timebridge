@@ -63,7 +63,7 @@ fn upload_adds_new_rows_after_the_last_row() {
 
 #[test]
 fn upload_updates_our_rows_and_keeps_foreign_ones() {
-    let line = Line::default();
+    let line = Line { client_code: "6CD".into(), product_code: "18".into(), job_code: "Y001".into(), ..Line::default() };
     let p = Period::from_display(&json!({
         "timesheetDetail": { "status": 4, "version": "3", "periodNumber": 53, "lastTimelineRowNumber": 3 },
         "timesheetDates": { "date": ["20261123","20261124","20261125"] },
@@ -96,4 +96,46 @@ fn upload_errors_are_collected() {
     }});
     assert_eq!(upload_errors(&resp), vec!["Timesheet locked".to_owned(), "row \"2\": Job closed".to_owned()]);
     assert!(upload_errors(&json!({ "timesheetUploadResponse": {} })).is_empty());
+}
+
+fn week_with(rows: serde_json::Value) -> Period {
+    Period::from_display(&json!({
+        "timesheetDetail": { "status": 4, "version": "1", "periodNumber": 54, "lastTimelineRowNumber": 3 },
+        "timesheetDates": { "date": ["20261130","20261201","20261202"] },
+        "timelineDetail": rows,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn accounts_group_rows_by_job_with_busiest_first() {
+    let row = |client: &str, job: &str, wc: &str, h: [i64; 3]| {
+        json!({ "timeType": "N", "clientCode": client, "productCode": "P1", "jobCode": job, "workCode": wc,
+                "officeCode": "01", "officeName": "Office", "hoursList": { "hours": h } })
+    };
+    let p = week_with(json!([
+        row("AAA", "J1", "HE", [100, 0, 0]),
+        row("BBB", "J2", "XX", [800, 800, 0]),
+        row("BBB", "J2", "YY", [100, 0, 0]),
+        { "timeType": "H", "nonClientCode": "HOL", "workCode": "HO", "hoursList": { "hours": [0, 0, 800] } },
+    ]));
+    let found = accounts(&[p]);
+    assert_eq!(found.len(), 2, "non-client time is not an account");
+    assert_eq!(found[0].client_code, "BBB");
+    assert_eq!(found[0].total, 1700);
+    assert_eq!(found[0].work_codes.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["XX", "YY"]);
+    assert_eq!(found[1].client_code, "AAA");
+
+    let line = Line::default().with_account(&found[0]);
+    assert!(line.same_account(&found[0]));
+    assert_eq!((line.job_code.as_str(), line.office_name.as_str(), line.main_work_code.as_str()), ("J2", "Office", "HE"));
+}
+
+#[test]
+fn a_line_needs_an_account_and_two_work_codes() {
+    assert!(Line::default().problem().is_some(), "no account picked yet");
+    let mut line = Line { client_code: "C".into(), product_code: "P".into(), job_code: "J".into(), ..Line::default() };
+    assert_eq!(line.problem(), None);
+    line.other_work_code = line.main_work_code.clone();
+    assert!(line.problem().is_some());
 }
