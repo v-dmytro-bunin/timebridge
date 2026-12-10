@@ -1,9 +1,13 @@
-# Builds Timebridge.dmg on macOS. A `v*` tag publishes it as a GitHub Release; a manual run
-# (Actions → Release → Run workflow) only uploads it as a build artifact.
+# Builds Timebridge.dmg on macOS. A `v*` tag publishes it as a GitHub Release; pushes to main and
+# manual runs (Actions → Release → Run workflow) only upload it as a build artifact.
+#
+# Build cache: GitHub lets a tag's run restore caches saved on the default branch, but not ones
+# saved by other tags. So only main saves the cache, and every tag starts from main's.
 name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -24,13 +28,15 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install && rustc --version
 
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
+          # Dependencies are most of the build and only change with Cargo.lock.
           key: macos-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: macos-cargo-
 
@@ -42,8 +48,9 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then v="${GITHUB_REF_NAME#v}"; else v="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-${GITHUB_SHA::7}"; fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
 
+      # Release profile, so the app build below reuses this compile instead of starting over.
       - name: Test
-        run: cargo test --bins
+        run: cargo test --release --bins
 
       - name: Build app and DMG
         run: |
@@ -51,6 +58,18 @@ jobs:
           ./scripts/make-dmg.sh
           mv dist/Timebridge.dmg "dist/Timebridge-$VERSION.dmg"
           (cd dist && shasum -a 256 "Timebridge-$VERSION.dmg" | tee "Timebridge-$VERSION.dmg.sha256")
+
+      # Main only (see the top), and only when Cargo.lock changed; the app's own code rebuilds
+      # in seconds.
+      - name: Save cargo cache
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -65,4 +84,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" "dist/Timebridge-$VERSION.dmg" "dist/Timebridge-$VERSION.dmg.sha256" \
             --title "Timebridge $VERSION" --generate-notes \
-            --notes "Download Timebridge-$VERSION.dmg, open it and drag Timebridge onto Applications. The app is ad-hoc signed (not notarized): the first time, open it from System Settings → Privacy & Security → Open Anyway, or run \`xattr -dr com.apple.quarantine /Applications/Timebridge.app\`."
+            --notes "Download Timebridge-$VERSION.dmg, open it and drag Timebridge onto Applications. The app is ad-hoc signed (not notarized): the first time, right-click it and choose Open. Or install from a clone with \`scripts/install.sh\`, which skips that prompt."
